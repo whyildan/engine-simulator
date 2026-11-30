@@ -235,6 +235,27 @@ void Simulator::render(float* out, int frames) {
     t.radiatorKw = (float)(e.thermal.radiatorW * 1e-3); t.fan = e.thermal.fan;
     t.ecuTrim = (float)e.ecu.trim; t.ecuWarmup = (float)e.ecu.warmup; t.ecuDeadMs = (float)e.ecu.deadComp_ms;
     t.ecuFlowComp = (float)e.ecu.flowComp; t.ecuMap = (float)e.ecu.mapUsed; t.closedLoop = e.ecu.closedLoop;
+    t.ecuChargeC = (float)(e.ecu.chargeTempK - 273.15); t.ecuChargeBias = (float)e.ecu.chargeBiasPct;
+    t.ecuAirGs = (float)e.ecu.airFlowGs; t.ecuFuelTempPct = (float)e.ecu.fuelTempPct;
+    t.ecuShortPulseMs = (float)e.ecu.shortPulseMs; t.ecuEffMs = (float)e.ecu.effMs; t.ecuInjAngle = (float)e.ecu.injAngle;
+    t.portAirC = (float)(e.intake.portTemp() - 273.15); t.fuelTempC = (float)e.fuelTempC();
+    {
+        const CarbTelemetry& c = e.intake.carbTel();
+        t.carbSignalKPa = (float)c.signalKPa; t.carbSecondary = (float)c.secondary; t.carbPiston = (float)c.piston;
+        t.carbPowerValve = (float)c.powerValve; t.carbIce = (float)c.ice; t.carbIdleShare = (float)c.idleShare;
+        t.carbMainShare = (float)c.mainShare; t.carbVenturiC = (float)c.venturiC; t.carbSurfaceC = (float)c.surfaceC;
+        t.carbPercGs = (float)c.percolationGs;
+    }
+    {
+        const Breathing& b = e.breath;
+        t.blowbyLpm = (float)b.blowbyLpm(); t.blowbyGs = (float)b.blowbyGs(); t.crankcaseKPa = (float)b.crankcaseKPaG();
+        t.pcvGs = (float)b.pcvGs(); t.breatherGs = (float)b.breatherGs(); t.pcvLeakGs = (float)b.leakGs();
+        t.oilFuelPct = (float)b.oilFuelPct(); t.oilFuelGs = (float)b.oilFuelGs(); t.ccFuelGs = (float)b.ccFuelGs();
+        t.canisterG = (float)b.canisterG(); t.canisterPct = (float)b.canisterPct(); t.purgeDuty = (float)b.purgeDutyNow();
+        t.purgeGs = (float)b.purgeGs(); t.purgeHcGs = (float)b.purgeHcGs(); t.tankC = (float)b.tankC(); t.evapLossG = (float)b.evapLossG();
+        t.ecuPurgeDuty = (float)e.ecu.cmd.purgeDuty; t.ecuPurgeAirGs = (float)e.ecu.purgeAirEst; t.ecuPurgeConc = (float)e.ecu.purgeConc;
+        t.ecuPurgeFuelGs = (float)e.ecu.purgeFuelEst; t.ecuPurgeRamp = (float)e.ecu.purgeRampF;
+    }
     t.syncLost = e.ecu.cmd.syncLost; t.batchFire = e.ecu.cmd.batchFire;
     for (int k = 0; k < kSensorCount; ++k) {
         t.snsTruth[k] = (float)e.sensors.truth.v[k]; t.snsValue[k] = (float)e.sensors.r.value[k];

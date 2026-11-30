@@ -131,6 +131,9 @@ int main() {
                 for (int k = 0; k < p.cal.boostTarget.nx; ++k)
                     p.cal.boostTarget.v[r][k] = p.cal.boostTarget.y[r] >= 40 ? p.wastegateBar + addBar : 0.0f;
             if (cutBar > 0) p.cal.boostCutBar = cutBar;
+            // (the boost controller on its own: since S1 the ~55 C charge after the intercooler reaches the cylinders and
+            //  this preset's map knocks at spring + 0.4 bar - the knock protection would take the boost back to the spring)
+            p.cal.prot[kProtKnock].enabled = 0;
             Simulator sim(p);
             startIdle(sim, p, 1.0);
             hold(sim, p, 5000, 1.0f);

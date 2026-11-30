@@ -106,9 +106,28 @@ struct EngineParams {
     float idleScrew;          // throttle crack %, 0..10
     float accelPump;          // 0..2
     float choke;              // 0..1
+    // carburettor circuits and type (package E1, sim/Carburetor.h)
+    int32_t carbType;         // CarbType
+    float floatLevel_mm;      // fuel level below the main nozzle's spill point (the head the signal must lift)
+    float airBleed;           // main-well air bleed / air corrector: 1 = compensated (flat), more = leaner at high flow
+    float powerValve_kPa;     // power valve / power piston: opens below this manifold vacuum (0 = none)
+    float powerEnrich;        // what the power circuit adds to the main circuit's fuel (0.12 = +12 %)
+    float secondaryOpen;      // progressive / mechanical: pedal share where the secondaries start;
+                              // vacuum: primary venturi depression (kPa) where the diaphragm starts to open them
+    float cvDepression_kPa;   // CV: the piston's (about constant) depression - its weight + spring over its area
+    float cvDamper_s;         // CV: the oil damper's delay of the piston's rise
+    float needle;             // CV / slide: needle (clip position): mid-range mixture, x
+    float slideCutaway;       // slide: cutaway (Mikuni number, mm of the slide's intake side): more = leaner 1/8-1/4
+    int32_t carbHeat;         // hot-air intake / carburettor heat on
     // fuel (Package 1): what the tank is filled with, and the ethanol (flex fuel) sensor in the fuel line
     int32_t fuelType;         // FuelType (sim/Fuel.h)
     int32_t flexSensor;       // flex fuel sensor fitted: the ECU reads the alcohol content of the fuel
+    // crankcase ventilation and evaporative emissions (S7, sim/Breathing.h)
+    float ringWear;           // piston ring wear: 0 new, 1 worn (twice the blow-by), 2 broken / stuck ring (< 0: sealed - test rigs)
+    int32_t pcvType;          // PcvType: road draft tube / PCV valve into the manifold / breather into the intake
+    int32_t pcvFault;         // PcvFault: PCV valve stuck open, cracked PCV hose (vacuum leak), blocked breather
+    float canister_L;         // EVAP charcoal canister volume (0 = no evaporative system)
+    int32_t evapFault;        // EvapFault: purge valve stuck open / shut
     // diesel (Package 4, fuelSystem DieselDI): fuel injected straight into the cylinder near TDC, lit by the
     // compressed air after an ignition delay; no throttle (the load is the amount of fuel)
     float dieselInjRate;      // mg per ms one injector delivers at its rail pressure (sets the injection duration)
@@ -159,6 +178,7 @@ struct EngineParams {
     int32_t starter;          // cranking
     float ambientTemp_C;
     float baro_kPa;           // ambient (barometric) pressure, from the altitude; 0 = sea level
+    float humidity_pct;       // ambient relative humidity (carburettor icing)
 
     // ---------------------------------------------------------- audio
     ListenerPos listener;
@@ -310,6 +330,12 @@ struct EngineParams {
     int32_t refuelType;
     float refuelLitres;
     int32_t drainRequest;     // incremented by the UI: drains the tank completely (the engine then runs out of fuel)
+    // bench state (S7), applied when the request counter changes (and when the engine is built): fuel dissolved in
+    // the engine oil (% by mass), charcoal canister load (% of its working capacity)
+    int32_t oilFuelRequest;
+    float oilFuel_pct;
+    int32_t canisterRequest;
+    float canisterLoad_pct;
     SensorConfig sensors[kSensorCount];
 
     // ---------------------------------------------------------- ECU calibration (maps, curves, settings)

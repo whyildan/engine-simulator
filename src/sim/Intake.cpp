@@ -40,6 +40,7 @@ void IntakeSystem::build(const EngineParams& p, double fs, double displacement) 
     backM_.assign(nIn, 0); backMf_.assign(nIn, 0); backMb_.assign(nIn, 0);
     inletFlow_.assign(nIn, 0); pending_.assign(n, 0);
     inletT_ = ambT_;
+    wallT_ = ambT_ + 15.0; portCool_ = 0; airAvg_ = 0; heatShare_ = 0;
     injSpread_.resize(n);
     for (int i = 0; i < n; ++i) injSpread_[i] = cylSpread(i, n, 16);
 
@@ -71,7 +72,8 @@ void IntakeSystem::build(const EngineParams& p, double fs, double displacement) 
 
     throttlePos_ = prevThrottle_ = 0;
     iac_ = 0.35;
-    pumpFuel_ = 0;
+    pumpFuel_ = 0; prevSec_ = 0;
+    carb_.reset(p, nIn);
     filtA_ = onePoleCoef(6000, fs);
 }
 
@@ -118,6 +120,10 @@ void IntakeSystem::stepAir(double dt, double pedal, double rpm, bool fuelEnabled
     double plateFrac = 1.0 - std::cos(alpha);
 
     const bool carb = p_.fuelSystem == FuelSystem::Carburetor;
+    // carburettor (E1): its barrels' open area (staged secondaries, a slide's shape), ice on the plate, carb heat
+    // (hot air from a stove on the exhaust manifold, ~40 K warmer - chosen)
+    if (carb) plateFrac = carb_.openFraction(p_, throttlePos_, dt) * (1.0 - carb_.iceBlock());
+    const double tAir = inletT_ + (carb && p_.carbHeat ? 40.0 : 0.0);
     int barrels = carb ? std::max(1, (int)p_.carbBarrels) : 1;
     double aBore = circ(p_.throttleBore_mm);
     double aTotal = (p_.itb ? n : barrels) * aBore;
@@ -128,6 +134,12 @@ void IntakeSystem::stepAir(double dt, double pedal, double rpm, bool fuelEnabled
     double aThr = 0.82 * (plateFrac * aTotal + aIdle + 1e-7);
     double aFilter = 0.014 * (1.08 - clampv((double)p_.airFilter, 0.0, 1.0)) * std::max(1.0, aTotal / 3e-3);
     // with boost the air filter sits in front of the compressor, not the throttle
+    // a CV carburettor's piston: its gap in series with the throttle (with the damper holding it down on a snap
+    // opening it restricts the air - and the depression over its jet rises)
+    if (carb && p_.carbType == (int)CarbType::CV) {
+        const double aBr = carb_.bridgeArea(0, (p_.itb ? 1 : barrels) * circ(p_.venturi_mm)) * nIn;
+        if (aBr > 0) aThr = 1.0 / std::sqrt(1.0 / (aThr * aThr) + 1.0 / (aBr * aBr));
+    }
     double cda = boosted_ ? aThr : 1.0 / std::sqrt(1.0 / (aThr * aThr) + 1.0 / (aFilter * aFilter));
     cda /= nIn;
 
@@ -135,6 +147,10 @@ void IntakeSystem::stepAir(double dt, double pedal, double rpm, bool fuelEnabled
     if (carb) {
         double dthr = throttlePos_ - prevThrottle_;
         if (dthr > 0) pumpFuel_ += p_.accelPump * dthr * 0.15e-3 * (vdCyl_ * n * 1000.0);
+        // a double pumper: a second pump on the secondaries' linkage
+        const double ds = carb_.secondaryPos() - prevSec_;
+        if (p_.carbType == (int)CarbType::MechSec4 && ds > 0) pumpFuel_ += p_.accelPump * ds * 0.15e-3 * (vdCyl_ * n * 1000.0);
+        prevSec_ = carb_.secondaryPos();
     }
     prevThrottle_ = throttlePos_;
 
@@ -172,15 +188,16 @@ void IntakeSystem::stepAir(double dt, double pedal, double rpm, bool fuelEnabled
             g.setPressure(pNow);
             if (m0 > 1e-12) { const double s = g.m / m0; g.mf *= s; g.mb *= s; }
         } else {
-            if (egrShare_ > 1e-4 || std::fabs(g.T - plenumT0_) > 0.5) {
-                // EGR into a naturally aspirated plenum: the flow-weighted mix of the fresh air and the gas
+            if (egrShare_ > 1e-4 || std::fabs(g.T - tAir) > 0.05) {
+                // a naturally aspirated plenum takes the temperature of the air coming in (the IAT, heat soak
+                // included); with EGR the flow-weighted mix of the fresh air and the gas
                 const double pNow = g.p(), m0 = g.m;
-                const double tIn = (1.0 - egrShare_) * plenumT0_ + egrShare_ * egrT_;
+                const double tIn = (1.0 - egrShare_) * tAir + egrShare_ * egrT_;
                 g.T += (tIn - g.T) * std::min(1.0, dt / 0.3);
                 g.setPressure(pNow);
                 if (m0 > 1e-12) { const double s = g.m / m0; g.mf *= s; g.mb *= s; }
             }
-            flow = limitedFlow(cda, kPatm, inletT_, 1e3, g.p(), g.T, g.V, dt, 0.4);
+            flow = limitedFlow(cda, kPatm, tAir, 1e3, g.p(), g.T, g.V, dt, 0.4);
             if (flow >= 0) {
                 const double q = flow * dt;
                 // the standoff puff comes back in first
@@ -208,28 +225,27 @@ void IntakeSystem::stepAir(double dt, double pedal, double rpm, bool fuelEnabled
         totalAir += flow;
 
         if (carb) {
-            double ma = std::max(flow, 0.0);   // the whole flow through the venturi makes the signal ...
-            int bpi = p_.itb ? 1 : barrels;
-            double av = bpi * circ(p_.venturi_mm) * 0.9;
-            double rho = kPatm / (kR * inletT_);
-            double dpv = (ma / av) * (ma / av) / (2 * rho);
-            double s = smoothstep(60, 500, dpv);                    // main circuit signal
-            double idleF = 1.0 - smoothstep(0.02, 0.14, throttlePos_); // idle / off-idle circuit
-            double afrMain = 12.8 / std::max(0.3, (double)p_.mainJet);
-            double afrIdle = 13.0 / std::max(0.3, (double)p_.idleMixture);
-            double fr = s / afrMain + (1 - s) * (idleF / afrIdle + (1 - idleF) * 0.82 / afrMain);
-            // the jets are sized for gasoline: they pass about the same volume of another fuel (mass ~ sqrt of the
-            // density through an orifice) - on E85 or methanol the same jets run very lean
-            fr *= std::sqrt(fuel_.density / 0.745);
-            fr *= 1.0 + 0.9 * std::max((double)p_.choke, 0.4 * cold_);   // manual choke or the automatic (bimetal) choke
-            fr *= 1.0 + 0.5 * (1.0 - smoothstep(250, 600, rpm)); // cranking / just-started richness
-            double mf = std::max(0.0, fresh) * fr;   // ... but the standoff puff already carries its fuel
+            // the whole flow through the venturi makes the signal; the standoff puff drawn back in already carries
+            // its fuel - only the fresh air is metered
+            const double ma = std::max(flow, 0.0);
+            CarbIn ci;
+            ci.ma = ma; ci.pm = g.p(); ci.rpm = rpm;
+            ci.pa = boosted_ ? charge_.p() : kPatm; ci.Ta = boosted_ ? charge_.T : tAir;
+            ci.rhoF = fuel_.density * 1000.0; ci.flowScale = fuelFlowScale_; ci.hvap = fuel_.hvap;
+            const int bpi = p_.itb ? 1 : barrels;
+            ci.aIdle = aIdle / nIn; ci.aBore = bpi * aBore; ci.aVenturi = bpi * circ(p_.venturi_mm);
+            ci.fresh = std::max(0.0, fresh);
+            double mf = carb_.meter(p_, k, ci, dt);
+            mf *= 1.0 + 0.9 * std::max((double)p_.choke, 0.4 * cold_);   // manual choke or the automatic (bimetal) choke
+            mf *= 1.0 + 0.5 * (1.0 - smoothstep(250, 600, rpm)); // cranking / just-started richness
             if (pumpFuel_ > 0) {
                 double shot = std::min(pumpFuel_, pumpFuel_ * dt / 0.15 + 1e-9) / nIn;
                 pumpFuel_ -= shot * nIn;
                 mf += shot / dt;
             }
             mf *= carbSupply_;
+            // hot soak: the bowl boiling over into the venturi with the engine stopped
+            if (k == 0) mf += carb_.percolation(p_, bowlC_, fuel_.alcoholPct, rpm) * carbSupply_;
             addFuel(g, inletFilm_[k], mf * dt, 0.22 + 0.12 * cold_);
             totalFuel += mf * dt;
         }
@@ -260,20 +276,28 @@ void IntakeSystem::stepAir(double dt, double pedal, double rpm, bool fuelEnabled
         }
     }
 
-    // diesel (D4): the intake ports take the plenum's temperature (+15 K from the warm head, as they start), so the charge
-    // the cylinders draw follows the boost / intercooler / EGR mix. (The port nodes are isothermal and otherwise stay at
-    // ambient + 15 K: the plenum's temperature never reached the cylinders - an EGR cooler, or hot EGR, changed nothing.
-    // Petrol engines keep that behaviour for now: their base maps and calibrations were measured with it.)
-    if (isDiesel(p_)) {
+    // the charge in the ports (S1): the plenum's air (IAT / boost / intercooler / EGR mix) plus the heat the runner and
+    // port walls give it on the way - most at low flow, little at full load (chargeHeatShare) - minus the nitrous
+    // flashing in the ports. The port nodes are isothermal: they take that temperature at constant pressure. (Before
+    // S1 a petrol engine's ports sat at ambient + 15 K whatever the IAT, the boost or the coolant did; a diesel's at
+    // the plenum + 15 K.) Two-stroke ports mirror their intake ducts' first cells (stepDuctsPost).
+    if (ducts_.empty()) {
+        airAvg_ += (std::max(0.0, totalAir) - airAvg_) * std::min(1.0, dt / 0.2);
+        heatShare_ = chargeHeatShare(p_, airAvg_);
+        const double a = std::min(1.0, dt / 0.05);
         for (int i = 0; i < n; ++i) {
             GasNode& g = ports_[i];
             const GasNode& src = inlets_[p_.itb ? i : 0];
+            const double tgt = std::max(150.0, src.T + heatShare_ * (wallT_ - src.T) - portCool_);
+            if (std::fabs(tgt - g.T) < 1e-3) continue;
             const double pNow = g.p(), m0 = g.m;
-            g.T += (src.T + 15.0 - g.T) * std::min(1.0, dt / 0.05);
+            g.T += (tgt - g.T) * a;
             g.setPressure(pNow);
             if (m0 > 1e-12) { const double sc = g.m / m0; g.mf *= sc; g.mb *= sc; }
         }
     }
+
+    if (carb) carb_.stepShared(p_, dt, p_.humidity_pct, accel_, wallT_);
 
     airFlow_ = totalAir;
     fuelFlow_ = totalFuel / dt;
@@ -328,12 +352,45 @@ void IntakeSystem::stepDuctsPost() {
 // pressure across the nozzle allows; injector-to-injector manufacturing spread on top
 void IntakeSystem::injectPulse(int cyl, double pw, double cycleTime, double flowKgs, double deadS) {
     if (p_.fuelSystem != FuelSystem::EFI || cyl < 0 || cyl >= (int)pending_.size()) return;
-    double open = std::max(0.0, std::min(pw, cycleTime) - deadS);
+    double open = injectorOpenTime(std::min(pw, cycleTime), deadS);
     double fuel = flowKgs * open * (1.0 + 0.015 * effImperfection(p_) * injSpread_[cyl]);
     pending_[cyl] += fuel;
     // an injector cannot spray more than one cycle's worth: the excess never comes out
     double maxPerCycle = flowKgs * std::max(0.0, cycleTime - deadS);
     if (pending_[cyl] > maxPerCycle) pending_[cyl] = maxPerCycle;
+}
+
+double injectorOpenTime(double pw, double dead) {
+    const double to = kInjRampOpen, tc = kInjRampClose, b = kInjCloseDelay;
+    const double a = dead - 0.5 * to + b + 0.5 * tc;        // the needle starts to lift (long-pulse offset = dead)
+    const double up = pw + b - a;                           // time it rises before it turns back
+    if (up <= 0) return 0.0;
+    const double lift = std::min(1.0, up / to);
+    return lift * lift * 0.5 * (to + tc) + std::max(0.0, up - to);
+}
+
+double injectorPulseFor(double open, double dead) {
+    const double to = kInjRampOpen, tc = kInjRampClose, b = kInjCloseDelay;
+    const double a = dead - 0.5 * to + b + 0.5 * tc;
+    if (open <= 0) return 0.0;
+    const double full = 0.5 * (to + tc);                    // what the ramps alone spray at full lift
+    if (open >= full) return open + dead;                   // linear range
+    return a - b + to * std::sqrt(open / full);
+}
+
+double chargeHeatShare(const EngineParams& p, double airKgs) {
+    const int n = std::max(1, (int)p.cylinders);
+    const double mdot = std::max(0.0, airKgs) / n;                       // per port
+    const double D = clampv((double)p.runnerDia_mm, 20.0, 120.0) * 1e-3;
+    const double L = clampv((double)p.runnerLen_mm, 20.0, 1500.0) * 1e-3;
+    const double dPort = clampv(0.9 * p.intakeValveDia_mm * std::sqrt(std::max(1.0, (double)p.intakeValves)), 15.0, 90.0) * 1e-3;
+    const double area = kPi * D * L + kPi * dPort * 0.08;                  // m^2 of wall the air sweeps
+    const double mu = 1.85e-5, k = 0.027, cp = 1005.0, pr = 0.71;          // air at ~300-330 K
+    if (mdot < 1e-6) return 1.0;                                           // still air: it takes the wall temperature
+    const double re = 4.0 * mdot / (kPi * D * mu);
+    const double nu = std::max(12.0, 0.023 * std::pow(re, 0.8) * std::pow(pr, 0.4));
+    const double ntu = nu * k / D * area / (mdot * cp);
+    return 1.0 - std::exp(-ntu);
 }
 
 } // namespace es

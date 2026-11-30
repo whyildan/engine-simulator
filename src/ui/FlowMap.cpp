@@ -13,6 +13,8 @@
 #include "ui/App.h"
 #include "ui/Widgets.h"
 #include "sim/Health.h"
+#include "sim/Carburetor.h"
+#include "sim/Breathing.h"
 #include "imgui.h"
 #include <algorithm>
 #include <cfloat>
@@ -59,7 +61,7 @@ ImU32 tempCol(double K, float a = 1) { ImVec4 c = tempRgb(K); c.w = a; return Im
 enum NodeP { NpAmb, NpCharge, NpPlenum, NpPortIn, NpPortEx, NpTurbIn, NpTurbOut };
 enum NodeT { NtAmb, NtCompOut, NtCharge, NtPlenum, NtPortIn, NtCollector, NtPostTurb, NtEgrCool };
 // flows the FlowState does not carry (drawn from other telemetry)
-enum { kSegEgr = 100 };
+enum { kSegEgr = 100, kSegPcv = 101, kSegPurge = 102 };   // (loops with their own telemetry: EGR, PCV, canister purge)
 double nodeP(const FlowState& f, int id) {
     switch (id) {
     case NpCharge: return f.pCharge; case NpPlenum: return f.pPlenum; case NpPortIn: return f.pPortIn; case NpPortEx: return f.pPortEx;
@@ -88,7 +90,7 @@ struct FmPipe {
 };
 enum CompKind { CkFilter, CkCompressor, CkBlower, CkIntercooler, CkBov, CkThrottle, CkCarb, CkPlenum, CkAirbox, CkHead, CkHeader,
                 CkTurbine, CkWastegate, CkCat, CkMuffler, CkTail, CkEgrValve, CkEgrCooler, CkReed, CkCrankcase, CkChamber, CkInjPump,
-                CkSeqValve };   // (CkSeqValve: a sequential pair's control valve - unit 1 exhaust, 2 intake)
+                CkSeqValve, CkPcv, CkCanister };   // (S7: the PCV valve, the EVAP canister + purge valve)   // (CkSeqValve: a sequential pair's control valve - unit 1 exhaust, 2 intake)
 struct FmComp {
     int kind = 0, part = -1;   // FlowPart for the health colour (-1: none)
     Pt c;                       // centre
@@ -237,7 +239,7 @@ FmLayout buildLayout(const EngineParams& p) {
     if (!L.itb) {
         pipe(Pt{L.uThr, vIn}, Pt{plL, vIn}, kFlowThrottle, NpPlenum, NtPlenum, thr, L.diesel ? "Charge pipe -> plenum" : "Throttle -> plenum");
         if (!L.diesel)   // (a diesel has no throttle: the load is the fuel)
-            comp(L.carb ? CkCarb : CkThrottle, kPartThrottle, Pt{L.uThr, vIn}, 2.0f, 2.0f, L.carb ? "Carburettor" : "Throttle body",
+            comp(L.carb ? CkCarb : CkThrottle, kPartThrottle, Pt{L.uThr, vIn}, 2.0f, 2.0f, L.carb ? carbTypeShort(p.carbType) : "Throttle body",
                  App::kEngineControl, "dbw");
         box(CkPlenum, kPartPlenum, Pt{plL, L.vPl0}, Pt{L.hx1 + 0.012f, L.vPl1}, L.two ? "Air box" : "Plenum", App::kFuelTuning, "fuel_sys");
     } else {
@@ -262,7 +264,7 @@ FmLayout buildLayout(const EngineParams& p) {
              1.0f / n, i);
     if (L.itb)
         for (int i = 0; i < n; ++i)
-            comp(L.carb ? CkCarb : CkThrottle, kPartThrottle, Pt{L.cylU[i], 0.265f}, 1.4f, 1.4f, L.carb ? "Carburettor" : "Throttle (ITB)",
+            comp(L.carb ? CkCarb : CkThrottle, kPartThrottle, Pt{L.cylU[i], 0.265f}, 1.4f, 1.4f, L.carb ? carbTypeShort(p.carbType) : "Throttle (ITB)",
                  App::kEngineControl, "dbw");
     L.vRail = L.itb ? 0.32f : 0.29f;
 
@@ -342,6 +344,18 @@ FmLayout buildLayout(const EngineParams& p) {
         } else pipe(Pt{L.uEgr, L.vCol}, Pt{L.uEgr, L.vPl1}, kSegEgr, NpTurbIn, NtCollector, eDia, "EGR pipe");
         comp(CkEgrValve, -1, Pt{L.uEgr, vV}, 1.3f, 1.3f, "EGR valve", App::kEngineControl, nullptr, 3);
     }
+    // S7: the PCV hose from the valve cover up the right of the engine into the plenum's end; the EVAP canister left
+    // of the plenum, its purge line into the plenum's floor
+    if (hasCrankcaseVent(p) && p.pcvType == (int)PcvType::Valve && !L.two) {
+        const float uP = L.hx1 + 0.03f, vTop = (L.vPl0 + L.vPl1) * 0.5f, vB = (L.vHd0 + L.vHd1) * 0.5f;
+        pipe2(Pt{uP, vB}, Pt{uP, vTop}, Pt{L.hx1 + 0.012f, vTop}, kSegPcv, NpPlenum, NtPlenum, 12.0f, "PCV hose (crankcase -> plenum)");
+        comp(CkPcv, -1, Pt{uP, (L.vPl1 + L.vHd0) * 0.5f + 0.01f}, 1.1f, 1.3f, "PCV valve", App::kEngineSetup, "intake", 2);
+    }
+    if (hasEvap(p) && !L.itb) {
+        const float uCn = plL - 0.06f, vCn = 0.26f, uIn = plL + 0.006f;
+        pipe2(Pt{uCn, vCn}, Pt{uIn, vCn}, Pt{uIn, L.vPl1}, kSegPurge, NpPlenum, NtAmb, 8.0f, "Purge line (canister -> plenum)");
+        comp(CkCanister, -1, Pt{uCn, vCn}, 1.6f, 2.0f, "EVAP canister", App::kEngineSetup, "intake", 3);
+    }
     if (p.muffler != Muffler::None) comp(CkMuffler, kPartMuffler, Pt{0.72f, L.vTail}, 4.2f, 2.1f, "Muffler", App::kEngineSetup, "exhaust", 1);
     comp(CkTail, -1, Pt{0.975f, L.vTail}, 1.0f, 1.0f, "Tailpipe", App::kEngineSetup, "exhaust");
     return L;
@@ -409,8 +423,11 @@ void App::panelFlowMap() {
     const bool blink = std::fmod(ImGui::GetTime(), 0.7) < 0.4;
     g_egrCoolK = tel_.egrGasC + 273.15;
     // forward / backward flow of a pipe's segment (kg/s); the EGR loop from its own telemetry
-    auto segF = [&](int seg) { return seg == kSegEgr ? std::max(0.0, (double)tel_.egrGs * 1e-3) : f.fwd[seg]; };
-    auto segB = [&](int seg) { return seg == kSegEgr ? 0.0 : f.back[seg]; };
+    auto segF = [&](int seg) {
+        return seg == kSegEgr ? std::max(0.0, (double)tel_.egrGs * 1e-3) : seg == kSegPcv ? std::max(0.0, (double)tel_.pcvGs * 1e-3)
+             : seg == kSegPurge ? std::max(0.0, (double)(tel_.purgeGs + tel_.purgeHcGs) * 1e-3) : f.fwd[seg];
+    };
+    auto segB = [&](int seg) { return seg >= kSegEgr ? 0.0 : f.back[seg]; };
 
     // ---- toolbar
     ImGui::Checkbox("Diagnosis", &fmDiag_);
@@ -770,6 +787,23 @@ void App::panelFlowMap() {
             dl->AddTriangle(q0, q1, c, edge, bw); dl->AddTriangle(q2, q3, c, edge, bw);
             break;
         }
+        case CkPcv: {        // the valve body with its tapered plunger, pulled towards the seat by the vacuum
+            card(a, b, 3, kDim, bw, rgba(0.12f, 0.12f, 0.14f));
+            const float open = clampv(tel_.pcvGs / std::max(0.05f, 2.0f * tel_.blowbyGs + 0.3f), 0.0f, 1.0f);
+            const float y = a.y + (b.y - a.y) * (0.25f + 0.5f * (1.0f - open));
+            dl->AddTriangleFilled(ImVec2(c.x - R * 0.35f, a.y + 3), ImVec2(c.x + R * 0.35f, a.y + 3), ImVec2(c.x, y), kAccent);
+            if (p.pcvFault == kPcvHoseLeak || p.pcvFault == kPcvStuckOpen) dl->AddCircle(c, R * 1.25f, levelCol(kHealthWarn), 20, 1.5f);
+            break;
+        }
+        case CkCanister: {   // charcoal canister: filled as far as it is loaded, the purge valve on top
+            const float load = clampv(tel_.canisterPct * 0.01f, 0.0f, 1.0f);
+            card(a, b, 4, kDim, bw, rgba(0.12f, 0.12f, 0.14f));
+            const float h = (b.y - a.y - 6) * load;
+            dl->AddRectFilled(ImVec2(a.x + 3, b.y - 3 - h), ImVec2(b.x - 3, b.y - 3), rgba(0.25f, 0.25f, 0.28f, 0.95f), 2);
+            dl->AddCircleFilled(ImVec2(c.x, a.y - 3), 3.5f, tel_.purgeDuty > kPurgeDeadDuty ? kAccent : kDim, 12);
+            if (p.evapFault != kEvapOk) dl->AddCircle(c, R * 1.25f, levelCol(kHealthWarn), 20, 1.5f);
+            break;
+        }
         case CkEgrValve: {   // poppet seat: a bow-tie filled as far as it is open, in the exhaust's orange
             const float open = clampv(tel_.egrPos, 0.0f, 1.0f);
             const ImVec2 q0(a.x, a.y), q1(a.x, b.y), q2(b.x, a.y), q3(b.x, b.y);
@@ -905,6 +939,8 @@ void App::panelFlowMap() {
             if (k.kind == CkTurbine && L.vgt) { std::snprintf(vb, sizeof(vb), "vanes %.0f %% open", tel_.wastegate * 100); val = vb; }
             if (k.kind == CkEgrValve) { std::snprintf(vb, sizeof(vb), "%.0f %%  %.0f %% EGR", tel_.egrPos * 100, tel_.egrRate * 100); val = vb; }
             if (k.kind == CkEgrCooler) { std::snprintf(vb, sizeof(vb), "out %.0f C", tel_.egrGasC); val = vb; }
+            if (k.kind == CkPcv) { std::snprintf(vb, sizeof(vb), "%.2f g/s", tel_.pcvGs); val = vb; }
+            if (k.kind == CkCanister) { std::snprintf(vb, sizeof(vb), "%.0f %%  purge %.0f %%", tel_.canisterPct, tel_.purgeDuty * 100); val = vb; }
             if (k.kind == CkReed) { std::snprintf(vb, sizeof(vb), "%.0f %% open", tel_.tsReed * 100); val = vb; }
             if (k.kind == CkCrankcase) { std::snprintf(vb, sizeof(vb), "%.0f kPa", tel_.tsCrankcaseKPa); val = vb; }
             if (k.kind == CkChamber) { std::snprintf(vb, sizeof(vb), "tuned %.0f rpm", p.tsPipeRpm); val = vb; }
@@ -1126,6 +1162,17 @@ void App::panelFlowMap() {
             flowLine("Flow", kFlowTail);
             if (L.diesel) ImGui::Text("Engine-out NOx %.0f ppm (%.2f g/s)   soot %.1f mg/m3 = FSN %.2f", tel_.noxPpm, tel_.noxGs, tel_.sootMgM3, tel_.smokeFsn);
             break;
+        case CkPcv:
+            ImGui::Text("Blow-by %.1f L/min (%.2f g/s)   crankcase %+.2f kPa", tel_.blowbyLpm, tel_.blowbyGs, tel_.crankcaseKPa);
+            ImGui::Text("PCV valve %.2f g/s into the plenum   breather %+.2f g/s%s", tel_.pcvGs, tel_.breatherGs, tel_.breatherGs > 0 ? " (out into the intake)" : " (fresh air in)");
+            ImGui::Text("Fuel in the oil %.2f %%   vapour into the intake %.3f g/s", tel_.oilFuelPct, tel_.ccFuelGs);
+            if (tel_.pcvLeakGs > 0.001f) ImGui::TextColored(ImVec4(1, 0.6f, 0.3f, 1), "Cracked hose: %.2f g/s of unmetered air", tel_.pcvLeakGs);
+            break;
+        case CkCanister:
+            ImGui::Text("Load %.0f g (%.0f %%)   tank %.0f C   lost to the air %.1f g", tel_.canisterG, tel_.canisterPct, tel_.tankC, tel_.evapLossG);
+            ImGui::Text("Purge valve %.0f %%   air %.2f g/s carrying %.3f g/s of fuel vapour", tel_.purgeDuty * 100, tel_.purgeGs, tel_.purgeHcGs);
+            if (p.fuelSystem == FuelSystem::EFI) ImGui::Text("ECU: expects %.3f g/s (%.2f g vapour per g)   STFT %+.1f %%", tel_.ecuPurgeFuelGs, tel_.ecuPurgeConc, tel_.ecuStft);
+            break;
         case CkEgrValve: case CkEgrCooler:
             ImGui::Text("Valve %.0f %% open   %.1f g/s   %.0f %% of the charge", tel_.egrPos * 100, tel_.egrGs, tel_.egrRate * 100);
             ImGui::Text("Gas from the manifold %.0f C -> into the plenum %.0f C%s", f.tCollector - 273.15, tel_.egrGasC, L.egrCooler ? " (cooled)" : " (no cooler)");
@@ -1169,7 +1216,7 @@ void App::panelFlowMap() {
         ImGui::Text("%.1f kPa   %.0f C", nodeP(f, q.pid), T - 273.15);
         ImGui::Text("Gas speed %.0f m/s forward", pipeVel(q, segF(q.seg) * q.share));
         if (segB(q.seg) > 1e-5) { ImGui::SameLine(); ImGui::TextColored(ImVec4(1, 0.7f, 0.4f, 1), " %.0f m/s backwards", pipeVel(q, segB(q.seg) * q.share)); }
-        flowLine(q.seg == kSegEgr ? "EGR" : L.two && q.seg == kFlowThrottle ? "reed valve" : L.two && q.seg == kFlowIntakeValve ? "transfer ports" : kSegNames[q.seg], q.seg, q.share);
+        flowLine(q.seg == kSegEgr ? "EGR" : q.seg == kSegPcv ? "PCV" : q.seg == kSegPurge ? "purge" : L.two && q.seg == kFlowThrottle ? "reed valve" : L.two && q.seg == kFlowIntakeValve ? "transfer ports" : kSegNames[q.seg], q.seg, q.share);
         ImGui::EndTooltip();
     }
 

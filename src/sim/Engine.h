@@ -9,6 +9,7 @@
 #include "sim/Valvetrain.h"
 #include "sim/Fuel.h"
 #include "sim/FlowStats.h"
+#include "sim/Breathing.h"
 #include "ecu/Sensors.h"
 #include "ecu/Ecu.h"
 #include "audio/Filters.h"
@@ -99,8 +100,17 @@ public:
         tank_ = o.tank_; line_ = o.line_; tankL_ = o.tankL_; fuel_ = o.fuel_; tankProps_ = o.tankProps_;
         refuelSeen_ = o.refuelSeen_; fuelTypeSeen_ = o.fuelTypeSeen_; pvPos_ = o.pvPos_;
         drainSeen_ = o.drainSeen_; pickup_ = o.pickup_; bowlL_ = o.bowlL_; prime_ = o.prime_;
+        fuelTempC_ = o.fuelTempC_;
         intake.setFuel(fuel_);
+        breath.carry(o.breath);
     }
+    // crankcase ventilation and evaporative emissions (S7): blow-by, the crankcase, the oil's fuel, PCV, canister purge
+    Breathing breath;
+    double mafExtraKgs() const { return mafExtra_; }   // air through the breather the MAF has measured (kg/s)
+    // fuel temperature at the injectors / float bowl (S1), C, and what it does to the metered mass: an orifice passes
+    // m = Cd A sqrt(2 rho dp), so the mass follows the square root of the density (1 at the 20 C injector data)
+    double fuelTempC() const { return fuelTempC_; }
+    double fuelDensityFlow() const;
     // fuel (Package 1): the tank, and the fuel line that feeds the injectors - a new fuel reaches them gradually
     // (the return line circulates the rail contents back to the tank)
     const FuelProps& fuel() const { return fuel_; }          // what the engine burns now
@@ -191,6 +201,10 @@ private:
     double pickup_ = 1.0;     // liquid share at the tank's pickup (falls as the last half litre goes)
     double bowlL_ = 0.1;      // carburettor float bowl contents (L)
     double prime_ = 1.0;      // diesel: how much of its fuel the injection pump still delivers (air in the pump)
+    double fuelTempC_ = 25;   // at the rail / float bowl
+    double injDeadS(double mapPa) const;
+    double injPhi_[kMaxCyl] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};   // per cylinder: crank angle of its last injection (-1: none yet)
+    char injArmed_[kMaxCyl] = {};    // per cylinder: half a period has passed since it last injected
     void fuelSetup(bool fresh);
     FuelProps lineFuel() const;
     void fuelStep(double dt, double fuelKgs, double rpm);
@@ -233,6 +247,7 @@ private:
     void ecuTick(double h, double pedal, double rpm);
     void injectPort(int port, double rpm, double share);
     double ecuAcc_ = 1e9, vehSpeed_ = 0, lastFricW_ = 0, lamFast_ = 1;
+    double vehSpeedPrev_ = 0, vehAccel_ = 0;   // (carburettor fuel slosh)
     int vehGear_ = 0;
     double wheelSpeed_ = 0;
     bool shifting_ = false;
@@ -292,6 +307,10 @@ private:
     Biquad ping_, starterBp_;
     double blockIn_ = 0, tickIn_ = 0, pingIn_ = 0, starterPhase_ = 0;
     double fuelFlowKgs_ = 0;
+    // S7: blow-by collected from the cylinders this step (kg: total, fuel, burned), fuel scraped into the oil, the
+    // ring leakage area per cylinder (m2), breather air the MAF sees (kg/s, averaged over the pulses)
+    double bbM_ = 0, bbMf_ = 0, bbMb_ = 0, linerKg_ = 0, bbCdA_ = 0, mafExtra_ = 0;
+    void breathSetup();
 };
 
 } // namespace es

@@ -54,6 +54,8 @@ add_library(enginesim_core STATIC
   src/sim/Thermo.cpp
   src/sim/Exhaust.cpp
   src/sim/Intake.cpp
+  src/sim/Carburetor.cpp
+  src/sim/Breathing.cpp
   src/sim/Cylinder.cpp
   src/sim/Engine.cpp
   src/sim/Dyno.cpp
@@ -311,3 +313,9 @@ add_executable(vib_probe tests/vib_probe.cpp)
 target_link_libraries(vib_probe PRIVATE enginesim_core)
 add_executable(vibration_test tests/vibration_test.cpp)
 target_link_libraries(vibration_test PRIVATE enginesim_core)
+add_executable(fuel_model_test tests/fuel_model_test.cpp)
+target_link_libraries(fuel_model_test PRIVATE enginesim_core)
+add_executable(carb_test tests/carb_test.cpp)
+target_link_libraries(carb_test PRIVATE enginesim_core)
+add_executable(evap_pcv_test tests/evap_pcv_test.cpp)
+target_link_libraries(evap_pcv_test PRIVATE enginesim_core)

@@ -3,6 +3,7 @@
 #include "sim/Fuel.h"
 #include "core/MathUtil.h"
 #include "sim/EngineParams.h"
+#include "sim/Breathing.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -223,6 +224,9 @@ const ScalarDef kScalars[] = {
     // ECU configuration, torque management, gear-based control (Phase 7)
     {"trigger_pattern", nullptr, &Calibration::triggerPattern}, {"cam_sensor", nullptr, &Calibration::camSensor},
     {"injection_mode", nullptr, &Calibration::injMode}, {"dwell_max_duty", &Calibration::dwellMaxDuty, nullptr},
+    // fuel model / injector characterisation (S1 / S2)
+    {"charge_temp_mode", nullptr, &Calibration::chargeTempMode}, {"charge_temp_offset", &Calibration::chargeTempOffset, nullptr},
+    {"inj_timing_ref", nullptr, &Calibration::injTimingRef},
     {"torque_mgmt", nullptr, &Calibration::torqueMgmt}, {"tq_max_retard", &Calibration::tqMaxRetard, nullptr},
     {"tq_max_cut", &Calibration::tqMaxCut, nullptr}, {"tq_throttle_rate", &Calibration::tqThrottleRate, nullptr},
     {"gear_control", nullptr, &Calibration::gearControl},
@@ -241,6 +245,10 @@ const ScalarDef kScalars[] = {
     {"post_mg", &Calibration::postMg, nullptr}, {"post_dwell_us", &Calibration::postDwellUs, nullptr},
     {"post_max_rpm", &Calibration::postMaxRpm, nullptr},
     {"pilot_max_rpm", &Calibration::pilotMaxRpm, nullptr},
+    // EVAP purge (S7)
+    {"purge_min_ect", &Calibration::purgeMinEct, nullptr}, {"purge_delay", &Calibration::purgeDelay, nullptr},
+    {"purge_ramp", &Calibration::purgeRamp, nullptr}, {"purge_trim_limit", &Calibration::purgeTrimLimit, nullptr},
+    {"purge_learn", nullptr, &Calibration::purgeLearn}, {"purge_flow_gs", &Calibration::purgeFlowGs, nullptr},
 };
 const char* kActKeys[kActCount] = {"warn", "retard", "boost_reduce", "throttle_limit", "fuel_limit", "limp", "shutdown"};
 const char* kLoadModeNames[] = {"speed_density", "alpha_n", "maf", "hybrid"};
@@ -326,6 +334,8 @@ static void calibrationFromRoot(const JVal& root, Calibration& c, CalMeta& m) {
     if (const JVal* j = root.get("revision")) m.revision = (int)j->num;
     if (const JVal* j = root.get("load_mode"))
         for (int i = 0; i < 4; ++i) if (j->str == kLoadModeNames[i]) n.loadMode = (LoadMode)i;
+    // a calibration from before the charge temperature estimate (S1) was tuned on IAT + 15 K: keep it that way
+    if (!root.get("charge_temp_mode") && root.get("tables")) { n.chargeTempMode = kChargeFixed; n.chargeTempOffset = 15; }
     for (const ScalarDef& s : kScalars)
         if (const JVal* j = root.get(s.key)) {
             double v = j->kind == JVal::Bool ? (j->b ? 1.0 : 0.0) : j->num;
@@ -665,7 +675,12 @@ const EngineField kEngineFields[] = {
     EF("afr_wot", afrWot), EI("ve_learning", veLearning), EF("injection_angle", injectionAngle), EF("idle_target_rpm", idleTargetRpm),
     EI("carb_barrels", carbBarrels), EF("venturi_mm", venturi_mm), EF("main_jet", mainJet), EF("idle_mixture", idleMixture),
     EF("idle_screw", idleScrew), EF("accel_pump", accelPump), EF("choke", choke),
+    EI("carb_type", carbType), EF("float_level_mm", floatLevel_mm), EF("air_bleed", airBleed), EF("power_valve_kpa", powerValve_kPa),
+    EF("power_enrich", powerEnrich), EF("secondary_open", secondaryOpen), EF("cv_depression_kpa", cvDepression_kPa),
+    EF("cv_damper_s", cvDamper_s), EF("needle", needle), EF("slide_cutaway", slideCutaway), EI("carb_heat", carbHeat),
     EI("fuel_type", fuelType), EI("flex_sensor", flexSensor),
+    EF("ring_wear", ringWear), EI("pcv_type", pcvType), EI("pcv_fault", pcvFault), EF("canister_l", canister_L),
+    EI("evap_fault", evapFault),
     EF("diesel_inj_rate", dieselInjRate), EF("diesel_max_fuel", dieselMaxFuel), EF("soi_base", soiBase), EF("soi_advance", soiAdvance),
     EI("glow_plugs", glowPlugs), EF("egr_valve_dia_mm", egrValveDia_mm), EI("vgt", vgt), EF("vgt_min_area", vgtMinArea),
     EI("egr_cooler", egrCooler), EF("egr_cooler_eff", egrCoolerEff), EI("diesel_inj_system", dieselInjSystem), EF("rail_max_bar", railMaxBar),
@@ -852,6 +867,11 @@ bool engineFromJson(const std::string& text, EngineParams& p, EngineMeta& m, std
     // keys newer than the file (v0.8: twin turbos, exhaust options): their defaults, not the engine loaded before
     n.turboCount = 1; n.twinMode = 0; n.seqRpm = 4500; n.wgScreamer = 0;
     n.exhaustSplit = 0; n.exhaustValveMode = 0; n.exhaustValveRpm = 3500;
+    // (E1: carburettor type and circuits - an older file's carburettor is the generic all-barrels-together one)
+    n.carbType = 0; n.floatLevel_mm = 10; n.airBleed = 1; n.powerValve_kPa = 22; n.powerEnrich = 0.15f; n.secondaryOpen = 0.6f;
+    n.cvDepression_kPa = 1.5f; n.cvDamper_s = 0.15f; n.needle = 1; n.slideCutaway = 2.5f; n.carbHeat = 0;
+    // (S7: crankcase ventilation / EVAP - an older file gets what a new engine of its kind has)
+    n.ringWear = 0; n.pcvType = -1; n.pcvFault = 0; n.canister_L = -1; n.evapFault = 0;
     char* base = reinterpret_cast<char*>(&n);
     for (const EngineField& fd : kEngineFields) {
         const JVal* j = e->get(fd.key);
@@ -892,6 +912,10 @@ bool engineFromJson(const std::string& text, EngineParams& p, EngineMeta& m, std
     n.tsSquishClear_mm = clampv(n.tsSquishClear_mm, 0.5f, 6.0f); n.tsPipeCustom = clampv(n.tsPipeCustom, 0, 1);
     for (int j = 0; j < 7; ++j) { n.tsPipeLen_mm[j] = clampv(n.tsPipeLen_mm[j], 5.0f, 2000.0f); n.tsPipeDia_mm[j] = clampv(n.tsPipeDia_mm[j], 8.0f, 300.0f); }
     n.gears = clampv((int)n.gears, 1, kMaxGears);
+    breathingDefaults(n, n.pcvType < 0, n.canister_L < 0);
+    n.ringWear = clampv(n.ringWear, 0.0f, 2.0f); n.pcvType = clampv((int)n.pcvType, 0, (int)PcvType::Count - 1);
+    n.pcvFault = clampv((int)n.pcvFault, 0, kPcvFaultCount - 1); n.canister_L = clampv(n.canister_L, 0.0f, 5.0f);
+    n.evapFault = clampv((int)n.evapFault, 0, kEvapFaultCount - 1);
     n.egrCooler = n.egrCooler ? 1 : 0; n.egrCoolerEff = clampv(n.egrCoolerEff, 0.0f, 0.98f); n.dieselInjSystem = n.dieselInjSystem ? 1 : 0;
     n.railMaxBar = clampv(n.railMaxBar, 200.0f, 3000.0f); n.nozzleHoles = clampv((int)n.nozzleHoles, 1, 12); n.nozzleHoleDia_mm = clampv(n.nozzleHoleDia_mm, 0.05f, 0.40f);
     n.camLayout = (CamLayout)clampv((int)n.camLayout, 0, 2); n.camDrive = (CamDrive)clampv((int)n.camDrive, 0, 2); n.cooling = (Cooling)clampv((int)n.cooling, 0, 1);

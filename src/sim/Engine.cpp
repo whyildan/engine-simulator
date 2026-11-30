@@ -40,6 +40,8 @@ Engine::Engine(const EngineParams& p, double fs) : p_(p), fs_(fs) {
     intake.build(p_, fs, geom_.Vd * n);
     fuelSetup(true);
     crankcaseInit();
+    breath.reset(p_, ratedDisplacementL(p_));
+    breathSetup();
     pvPos_ = twoStroke_ && p_.tsPowerValve ? 0.0 : 1.0;
     exhaust.build(p_, phase_, fs);
     boost.init(p_, fs);
@@ -243,6 +245,15 @@ void Engine::apply(const EngineParams& p) {
     boost.apply(p_);
     ecu.apply(p_);
     fuelSetup(false);
+    breath.apply(p_);
+    breathSetup();
+}
+
+// S7: the leakage area past the rings of each cylinder - scaled with the bore (the ring gaps grow with it), doubled
+// by worn rings, three times by a broken / stuck one (DieselNet: a worn engine's blow-by is about twice a new one's)
+void Engine::breathSetup() {
+    // (ringWear < 0: sealed rings - a test rig checking the cylinder's own mass balance; not offered in the UI)
+    bbCdA_ = hasCrankcaseVent(p_) && p_.ringWear >= 0.0f ? kRingCdAPerBore * geom_.boreEq * (1.0 + clampv((double)p_.ringWear, 0.0, 2.0)) : 0.0;
 }
 
 // the tank: filled with the chosen fuel on a new engine; choosing another fuel drains and refills it; a refuel
@@ -254,6 +265,7 @@ void Engine::fuelSetup(bool fresh) {
         tankL_ = 30.0;
         fuelTypeSeen_ = type; refuelSeen_ = p_.refuelRequest; drainSeen_ = p_.drainRequest;
         pickup_ = 1.0; bowlL_ = kBowlL; prime_ = 1.0;
+        fuelTempC_ = p_.ambientTemp_C;
     } else {
         if (type != fuelTypeSeen_) { tank_ = fuelTypeBlend(type); fuelTypeSeen_ = type; }
         if (p_.drainRequest != drainSeen_) { drainSeen_ = p_.drainRequest; tankL_ = 0.0; }   // the tank drained
@@ -262,6 +274,8 @@ void Engine::fuelSetup(bool fresh) {
             const double add = clampv((double)p_.refuelLitres, 0.0, kTankCapL - tankL_);
             tank_ = mixBlends(tank_, tankL_, fuelTypeBlend(p_.refuelType), add);
             tankL_ += add;
+            // the vapour it pushes out of the tank goes into the EVAP canister (S7)
+            if (hasEvap(p_)) breath.refuel(add, fuelRvpPsi(fuelProps(fuelTypeBlend(p_.refuelType)).alcoholPct), p_.ambientTemp_C);
         }
     }
     tankProps_ = fuelProps(tank_);
@@ -273,6 +287,15 @@ void Engine::fuelSetup(bool fresh) {
 FuelProps Engine::lineFuel() const {
     const FuelProps f = fuelProps(line_);
     return twoStroke_ && !f.diesel ? premixed(f, p_.tsOilRatio) : f;
+}
+
+// a liquid fuel expands as it warms: volumetric expansion ~0.95e-3 /K for gasoline, ~1.1e-3 for ethanol and ~1.2e-3
+// for methanol (CRC Handbook of Chemistry and Physics; gasoline: API / ASTM D1250 tables) - blended by the alcohol
+// share. The injectors' rated flow is for 20 C fuel.
+double Engine::fuelDensityFlow() const {
+    const double beta = 0.95e-3 + 0.2e-3 * clampv(fuel_.alcoholPct / 100.0, 0.0, 1.0);
+    const double rel = (1.0 - beta * (fuelTempC_ - 15.0)) / (1.0 - beta * (20.0 - 15.0));
+    return std::sqrt(clampv(rel, 0.8, 1.1));
 }
 
 // fuel line + rail (~1 L): the pump circulates it through the return line, so a new fuel in the tank reaches the
@@ -310,6 +333,21 @@ void Engine::fuelStep(double dt, double fuelKgs, double rpm) {
         const bool pumpOn = p_.ignition != 0;
         if (pickup_ < prime_) prime_ += (pickup_ - prime_) * std::min(1.0, dt / 1.0);
         else if (pumpOn) prime_ += (pickup_ - prime_) * std::min(1.0, dt / (diesel_ ? 5.0 : 1.0));
+    }
+    // fuel temperature (S1): the rail (or a carburettor's bowl) sits on the hot head / manifold. A return-type system
+    // circulates the pump's whole flow back to the tank and stays near it; a returnless rail only loses fuel through
+    // the injectors, so it runs hotter, the more so the less the engine burns; standing still with the pump off
+    // (hot soak) the fuel climbs towards the head temperature. Shares of (coolant - ambient) and the 90 s time
+    // constant chosen.
+    {
+        const double amb = p_.ambientTemp_C, rise = std::max(0.0, thermal.coolantC - amb);
+        const bool pumpOn = p_.ignition != 0 && !diesel_;
+        const bool returnless = p_.comp.fuelRegulator == FuelRegulator::Returnless;
+        const double usedLh = usedL / std::max(1e-6, dt) * 3600.0;
+        double share = 0.7;                                                  // hot soak
+        if (carb) share = 0.45 / (1.0 + usedLh / 15.0) + 0.1;               // the bowl on the manifold, refilled cold
+        else if (pumpOn) share = returnless ? 0.55 / (1.0 + usedLh / 25.0) + 0.05 : 0.22;
+        fuelTempC_ += (amb + share * rise - fuelTempC_) * std::min(1.0, dt / 90.0);
     }
     const double lineL = 1.0;
     // circulation (pump on) + consumption: only liquid reaches the line
@@ -365,16 +403,26 @@ void Engine::ecuTick(double h, double pedal, double rpm) {
     updateValveDynamics(rpm);
     intake.setInletTemp(thermal.iatC + 273.15);
     intake.setColdWalls(thermal.coldFactor());
+    intake.setWallTemp(thermal.coolantC + 273.15);
+    intake.setFuelFlowScale(fuelDensityFlow());
+    // carburettor: the bowl's temperature (hot soak) and the fuel sloshing in it as the car accelerates
+    intake.setBowlTemp(fuelTempC_);
+    if (h > 0) {
+        const double acc = (vehSpeed_ - vehSpeedPrev_) / h;
+        vehSpeedPrev_ = vehSpeed_;
+        vehAccel_ += (clampv(acc, -30.0, 30.0) - vehAccel_) * std::min(1.0, h / 0.1);
+        intake.setAccel(p_.vehicle ? vehAccel_ : 0.0);
+    }
     // the actual injector flow / dead time follow the rail pressure and battery voltage
     // an injector flows about the same volume of any of these fuels (the mass follows the density)
-    const double rated = p_.injector_ccmin * fuel_.density * 1e-3 / 60.0;
+    const double rated = p_.injector_ccmin * fuel_.density * 1e-3 / 60.0 * fuelDensityFlow();
     intake.setSprayRate(prime_ * rated * std::sqrt(std::max(0.0, rail.deltaBar((mapPa - kPatm) / 1e5)) / 3.0));
 
     SensorTruth t;
     t.v[kSnsTPS] = intake.throttlePosition() * 100.0;
     t.v[kSnsAPP] = clampv(pedal, 0.0, 1.0) * 100.0;
     t.v[kSnsMAP] = mapPa / 1000.0;
-    t.v[kSnsMAF] = intake.airFlow() * 1000.0;   // (signed: a hot-film meter that senses reverse flow - clipping the
+    t.v[kSnsMAF] = (intake.airFlow() + mafExtra_) * 1000.0;   // (+ the breather's air, S7) (signed: a hot-film meter that senses reverse flow - clipping the
                                                  //  backflow of the pulses at zero made it read ~8 % high at low rpm)
     t.v[kSnsIAT] = isBoosted(p_) ? intake.inlet(0).T - 273.15 : thermal.iatC;
     t.v[kSnsECT] = thermal.coolantC;
@@ -395,6 +443,7 @@ void Engine::ecuTick(double h, double pedal, double rpm) {
     t.v[kSnsEMAP] = emapKPa_;
     t.v[kSnsEGT2] = egtPost_ - 273.15;
     t.v[kSnsRail] = railBar_;
+    t.v[kSnsFuelT] = fuelTempC_;
     for (int i = 0; i < nPorts_ && i < kMaxCyl; ++i) t.egtCyl[i] = egtCylProbe_[i] - 273.15;
     t.v[kSnsCKP] = ckpRpm_;
     t.in.crankSync = crankSync_;
@@ -427,9 +476,9 @@ void Engine::ecuTick(double h, double pedal, double rpm) {
     // asynchronous tip-in pulses
     if (p_.fuelSystem == FuelSystem::EFI && p_.ignition && !fuelCutNow_) {
         const double cycT = rpm > 30 ? 60.0 * revsPerFiring(p_) / rpm : 1.0;
-        const double ratedA = p_.injector_ccmin * 0.745e-3 / 60.0;
+        const double ratedA = p_.injector_ccmin * fuel_.density * 1e-3 / 60.0 * fuelDensityFlow();
         const double flowA = prime_ * ratedA * std::sqrt(std::max(0.0, rail.deltaBar((mapPa - kPatm) / 1e5)) / 3.0);
-        const double deadA = std::max(0.0, (double)p_.comp.injDeadTime_ms) * 1e-3 * (1.0 + 0.12 * (14.0 - elec.volts));
+        const double deadA = injDeadS(mapPa);
         for (int i = 0; i < (int)ecu.asyncFuel.size(); ++i)
             if (ecu.asyncFuel[i] > 0) intake.injectPulse(i, ecu.pulseFor(ecu.asyncFuel[i], sensors.r), cycT, flowA, deadA);
     }
@@ -462,10 +511,16 @@ void Engine::injectPort(int port, double rpm, double share) {
     if (fuelCutNow_ || !p_.ignition) { ecu.targetAfr = 0; return; }
     double pw = ecu.injectionPulse(port, sensors.r, share);
     double cyc = rpm > 30 ? 60.0 * revsPerFiring(p_) / rpm : 1.0;
-    const double rated = p_.injector_ccmin * fuel_.density * 1e-3 / 60.0;
+    const double rated = p_.injector_ccmin * fuel_.density * 1e-3 / 60.0 * fuelDensityFlow();
     double flow = prime_ * rated * std::sqrt(std::max(0.0, rail.deltaBar((intake.map() - kPatm) / 1e5)) / 3.0);
-    double dead = std::max(0.0, (double)p_.comp.injDeadTime_ms) * 1e-3 * (1.0 + 0.12 * (14.0 - elec.volts));
-    intake.injectPulse(port, pw, cyc, flow, dead);
+    intake.injectPulse(port, pw, cyc, flow, injDeadS(intake.map()));
+}
+
+// the injector's time offset: longer as the battery sags (the coil current builds slower) and with more pressure
+// across the nozzle (the needle lifts against it - Intake.h kInjDeadPerBar)
+double Engine::injDeadS(double mapPa) const {
+    const double dp = rail.deltaBar((mapPa - kPatm) / 1e5);
+    return std::max(0.0, std::max(0.0, (double)p_.comp.injDeadTime_ms) * 1e-3 * (1.0 + 0.12 * (14.0 - elec.volts)) + kInjDeadPerBar * (dp - 3.0));
 }
 
 // diesel (Package 4, D1 / D2): the ECU's injections - pilots, main, post - go straight into the cylinder, each from
@@ -1141,6 +1196,18 @@ void Engine::stepCylinder(int i, double dt, double phiPrev, double phi, double r
         cc->g.m = std::max(1e-9, cc->g.m);
         ccSync(*cc);
     }
+    // ---- blow-by (S7): gas leaks past the rings into the crankcase while the cylinder pressure is above it - choked
+    //      through the ring gaps for most of compression and expansion. (The ring pack's crevices and inter-ring
+    //      volumes, which delay and smooth it - Namazian & Heywood, SAE 820088 - are not modelled: one orifice.)
+    if (bbCdA_ > 0 && c.p > breath.pressure()) {
+        const double f = orificeFlow(bbCdA_ * (1.0 + 0.05 * imp * sprCyl_[2][i]), c.p, c.T, breath.pressure());
+        const double q = std::min(f * dt, 0.01 * c.m);
+        if (q > 0) {
+            dm -= q; dmf -= q * ffC; dmb -= q * bfC;
+            dU -= q * thermo::enthalpy(bfC, c.yb, c.T);
+            bbM_ += q; bbMf_ += q * ffC; bbMb_ += q * bfC;
+        }
+    }
 
     // ---- valve closing events (IVC: trapped charge, mechanical tick). Two-stroke: the charge is trapped when the
     //      last port closes (the exhaust, after the transfers)
@@ -1157,6 +1224,12 @@ void Engine::stepCylinder(int i, double dt, double phiPrev, double phi, double r
             //  cycle - is taken out at the share of it that stayed)
             c.te = c.scDelivered > 1e-12 ? clampv((fresh - std::max(0.0, c.scFreshEvo) * c.se) / c.scDelivered, 0.0, 1.0) : 0.0;
             c.ce = fresh / ref;   // charging efficiency (Blair): fresh air trapped / the swept volume's worth at ambient
+        }
+        // a cold engine's mixture wets the cylinder walls; the rings scrape part of that fuel into the sump (oil
+        // dilution, S7): 1 % of the trapped fuel on a stone-cold engine, none when warm (chosen)
+        if (bbCdA_ > 0 && !diesel_) {
+            const double wet = c.mf * 0.01 * thermal.coldFactor();
+            if (wet > 0 && c.m > wet) { c.U *= (c.m - wet) / c.m; c.mf -= wet; c.m -= wet; linerKg_ += wet; }
         }
         double air = std::max(0.0, c.m - c.mf - c.mb);
         c.trappedAir = air;
@@ -1179,18 +1252,25 @@ void Engine::stepCylinder(int i, double dt, double phiPrev, double phi, double r
     if (diesel_) dieselStep(c, dt, phiPrev, phi, rpm, exOpen, fuelCut, dm, dmf, dmb, dmbNew, dU);
 
     // ---- injection event (EFI)
-    if (!diesel_) {
-        const double ia = wrapPos(p_.injectionAngle, cycle_);
+    // The ECU's injection timing table (S2) gives an angle and what it marks (start / centre / end of the pulse): the
+    // pulse starts that share of its width (the width it had last time - the new one is calculated as it starts) ahead
+    // of the angle. As the angle moves with the load (and with the pulse just calculated) a fixed crossing could be
+    // jumped over (a cycle without fuel) or crossed twice: each port injects when its start is due - late by up to a
+    // quarter period if the start moved back past the crank - and not again until the crank has turned half a period
+    // on from that injection.
+    if (!diesel_ && i >= 0 && i < kMaxCyl) {
         const int mode = geom_.rotary || twoStroke_ ? kInjSequential : ecu.cmd.injMode;
-        if (mode == kInjSequential) {
-            if (crossed(phiPrev, phi, ia)) injectPort(port, rpm, 1.0);
-        } else {
-            // semi-sequential: each port at its own angle, twice per cycle (half each - the ECU doesn't know which
-            // revolution is the intake one); batch: every injector at once, at an angle of cylinder 1's cycle
-            const double sh = mode == kInjBatch ? c.phase - cyls_[0].phase : 0.0;
-            const double a = wrapPos(phiPrev + sh, cycle_), b = wrapPos(phi + sh, cycle_);
-            if (crossed(a, b, ia)) injectPort(port, rpm, 0.5);
-            if (crossed(a, b, wrapPos(ia + 360.0, cycle_))) injectPort(port, rpm, 0.5);
+        const double period = mode == kInjSequential ? cycle_ : 360.0;
+        const double pwDeg = ecu.lastPulseS(port) * std::max(0.0, rpm) * 6.0;
+        const double start = ecu.injAngle - ecu.injRefFrac * std::min(pwDeg, 0.9 * period);
+        // semi-sequential: each port at its own angle, twice per cycle (half each - the ECU doesn't know which
+        // revolution is the intake one); batch: every injector at once, at an angle of cylinder 1's cycle
+        const double sh = mode == kInjBatch ? c.phase - cyls_[0].phase : 0.0;
+        const double d = wrapPos(phi + sh - start, period);
+        if (!injArmed_[i] && (injPhi_[i] < 0 || wrapPos(phi - injPhi_[i], cycle_) >= 0.5 * period)) injArmed_[i] = 1;
+        if (injArmed_[i] && d < 0.25 * period && phi != phiPrev) {
+            injArmed_[i] = 0; injPhi_[i] = phi;
+            injectPort(port, rpm, mode == kInjSequential ? 1.0 : 0.5);
         }
     }
 
@@ -1517,6 +1597,27 @@ void Engine::step(double dt, double pedal, double loadTorque, bool signedLoad) {
         cyls_[i].prevPhi = phi;
     }
     if (geom_.rotary) apexLeakage(dt);
+
+    // ---- crankcase ventilation and canister purge (S7): the blow-by just collected, the PCV / breather flows, the
+    //      canister - their gas goes into the intake
+    if (hasCrankcaseVent(p_) || hasEvap(p_)) {
+        BreathIn bi;
+        bi.dt = dt;
+        bi.pPlenum = intake.map(); bi.tPlenum = intake.inlet(0).T;
+        bi.pAir = kPatm; bi.tAmb = ambT_;
+        bi.oilC = thermal.oilC;
+        bi.blowM = bbM_; bi.blowMf = bbMf_; bi.blowMb = bbMb_; bi.linerFuel = linerKg_;
+        bi.purgeDuty = ecu.cmd.purgeDuty;
+        bi.throttle = intake.throttlePosition();
+        bi.carb = p_.fuelSystem == FuelSystem::Carburetor;
+        bi.engineOn = p_.ignition != 0;
+        bi.tankL = tankL_; bi.tankCapL = kTankCapL; bi.rvp = fuelRvpPsi(tankProps_.alcoholPct);
+        const BreathOut bo = breath.step(p_, bi);
+        intake.addManifoldGas(bo.m, bo.mf, bo.mb);
+        intake.addUpstreamGas(bo.upM, bo.upMf, bo.upMb);
+        mafExtra_ += (bo.mafAirKgs - mafExtra_) * std::min(1.0, dt / 0.05);
+    } else mafExtra_ = 0;
+    bbM_ = bbMf_ = bbMb_ = linerKg_ = 0;
 
     // ---- afterfire (unburned fuel + oxygen igniting in a hot primary)
     for (int i = 0; i < n; ++i) {

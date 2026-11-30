@@ -23,6 +23,7 @@ static void testMotoredCycle() {
     std::printf("[motored closed cylinder]\n");
     EngineParams p = makePreset(0);
     p.intakeLift_mm = 0; p.exhaustLift_mm = 0; p.valveLash_mm = 0.5f;
+    p.ringWear = -1;   // sealed rings: no blow-by (S7) - this checks the cylinder's own mass balance
     Engine e(p, 96000);
     const double w = 2 * kPi * 1200 / 60.0;
     const double dt = 1.0 / 96000;

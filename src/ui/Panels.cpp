@@ -1,6 +1,8 @@
 // All ImGui panels. Every widget edits App::p_ directly; App::frame() pushes the changed
 // parameters to the simulation thread, so every change is heard immediately.
 #include "sim/Fuel.h"
+#include "sim/Carburetor.h"
+#include "sim/Breathing.h"
 #include "sim/Scavenge.h"
 #include "ui/App.h"
 #include "sim/Thermal.h"
@@ -652,6 +654,7 @@ void App::panelFuelIntake() {
     SliderF("Runner diameter", &p_.runnerDia_mm, 20, 70, "%.0f mm");
     SliderF("Air filter restriction", &p_.airFilter, 0, 1, "%.2f", "0 = open velocity stacks (loud), 1 = restrictive stock airbox.");
     SliderF("Ambient temp", &p_.ambientTemp_C, -20, 45, "%.0f C");
+    SliderF("Humidity", &p_.humidity_pct, 0, 100, "%.0f %%", "Relative humidity of the air (carburettor icing).");
     altitudeUi("Altitude");
 
     ImGui::SeparatorText("Fuel");
@@ -759,22 +762,126 @@ void App::panelFuelIntake() {
         SliderF("Injector size", &p_.injector_ccmin, 60, 1200, "%.0f cc/min", "Too small = runs lean at high rpm (watch injector duty).");
         SliderF("AFR cruise", &p_.afrCruise, 11, 17, "%.1f");
         SliderF("AFR full load", &p_.afrWot, 10, 15, "%.1f", "Best power ~12.5-13. Leaner = hotter and knock prone.");
-        SliderF("End of injection", &p_.injectionAngle, 0, (float)cycleDeg(p_), "%.0f deg");
+        if (SliderF("Injection angle", &p_.injectionAngle, 0, (float)cycleDeg(p_), "%.0f deg",
+                    "Sets the whole injection timing table (Fuel Tuning > Injectors) to this angle from firing TDC."))
+            for (int r = 0; r < kTabMax; ++r) for (int k = 0; k < kTabMax; ++k) p_.cal.injTiming.v[r][k] = p_.injectionAngle;
         SliderF("Idle target", &p_.idleTargetRpm, 500, 2000, "%.0f rpm");
         Check("Tuned ECU (VE learning + closed loop)", &p_.veLearning);
         Help("On: the ECU tracks the real airflow (well tuned car).\nOff: fixed VE guess - AFR wanders with rpm and load like a bad tune.");
         ImGui::Text("Injector duty %.0f%%   target AFR %.1f", tel_.injDuty * 100, tel_.targetAfr);
     } else {
-        SliderI("Barrels", &p_.carbBarrels, 1, 4);
-        SliderF("Venturi", &p_.venturi_mm, 18, 50, "%.0f mm");
+        int ct = p_.carbType;
+        Combo("Carburettor type", &ct, carbTypeNames());
+        if (ct != p_.carbType) applyCarbType(p_, ct);
+        Help("Fixed venturi: every barrel opens with the pedal (one-, two- or four-barrel downdraft).\n"
+             "Progressive 2-barrel: the secondary opens by linkage from ~2/3 of the primary's travel (Weber DGV).\n"
+             "Vacuum secondaries: a diaphragm opens them from the primary venturi's signal - only once the engine\n"
+             "pulls enough air (Holley). Mechanical secondaries: on the linkage, with a second pump - bog if opened\n"
+             "at low rpm (the venturi signal collapses). Side-draft: one choke per cylinder (Weber DCOE).\n"
+             "CV / SU: a piston keeps the depression over the jet about constant, a tapered needle meters - the mixture\n"
+             "holds at any load; its damper enriches a snap opening. Slide: the slide is the throttle - pilot, cutaway,\n"
+             "needle and main jet each rule part of its travel (Mikuni / Amal / Keihin).");
+        const int t = p_.carbType;
+        const bool staged = carbStaged(t);
+        if (t == (int)CarbType::SideDraft) ImGui::TextDisabled("One choke per cylinder: %d chokes", (int)p_.cylinders);
+        else if (staged) ImGui::TextDisabled("%d barrels: %d primary + %d secondary", (int)p_.carbBarrels, std::max(1, p_.carbBarrels / 2), p_.carbBarrels - std::max(1, p_.carbBarrels / 2));
+        else SliderI(t == (int)CarbType::CV || t == (int)CarbType::Slide ? "Carburettors" : "Barrels", &p_.carbBarrels, 1, 4);
+        SliderF(t == (int)CarbType::Slide ? "Bore" : "Venturi (choke)", &p_.venturi_mm, 16, 50, "%.0f mm");
         SliderF("Main jet", &p_.mainJet, 0.6f, 1.4f, "x%.2f", "1.00 = ~12.8 AFR at full throttle. Bigger = richer.");
-        SliderF("Idle mixture", &p_.idleMixture, 0.5f, 1.5f, "x%.2f");
+        SliderF(carbHasNeedle(t) ? "Pilot screw (idle mixture)" : "Idle mixture", &p_.idleMixture, 0.5f, 1.5f, "x%.2f",
+                "The idle circuit: below the closed plate / behind the slide, fed by the manifold vacuum. 1.00 = ~13 AFR.");
         SliderF("Idle speed screw", &p_.idleScrew, 0, 12, "%.1f", "Opens the throttle a crack: sets idle rpm.");
         SliderF("Accelerator pump", &p_.accelPump, 0, 2.5f, "x%.2f", "Squirts fuel when you stab the throttle. 0 = bog / stumble.");
         SliderF("Choke", &p_.choke, 0, 1, "%.2f");
-        ImGui::Text("Main-jet AFR ~%.1f", 12.8f / std::max(0.3f, p_.mainJet));
+        if (t == (int)CarbType::CV) {
+            SliderF("Piston depression", &p_.cvDepression_kPa, 0.5f, 4.0f, "%.1f kPa", "The piston's weight + spring over its area: the about constant depression\nover the jet. Stiffer = the piston rises later.");
+            SliderF("Piston damper", &p_.cvDamper_s, 0.0f, 0.5f, "%.2f s", "Oil damper: slows the piston's rise on a snap opening - the depression over the jet\nrises meanwhile and enriches (the SU's 'accelerator pump'). 0 = no damper.");
+        }
+        if (carbHasNeedle(t)) SliderF("Needle (clip position)", &p_.needle, 0.8f, 1.2f, "x%.2f", "The tapered needle's mid-range mixture (raising the clip = leaner).");
+        if (t == (int)CarbType::Slide) SliderF("Slide cutaway", &p_.slideCutaway, 1.0f, 4.0f, "%.1f", "Mikuni number: more cutaway = leaner from 1/8 to 1/4 throttle (Mikuni VM tuning manual).");
+        if (!carbHasNeedle(t)) SliderF(t == (int)CarbType::SideDraft ? "Air corrector" : "Main air bleed", &p_.airBleed, 0, 2, "x%.2f",
+                                       "Bleeds air into the main well: 1 = compensated (flat). Bigger = leaner at high flow / rpm.");
+        SliderF("Float level", &p_.floatLevel_mm, 3, 25, "%.0f mm", "Fuel level below the main nozzle: the depression has to lift it before the main jet\nflows - higher float = earlier, richer at low flow.");
+        if (!carbHasNeedle(t) && t != (int)CarbType::SideDraft) {
+            SliderF("Power valve", &p_.powerValve_kPa, 0, 40, "%.0f kPa", "Opens below this manifold vacuum and adds fuel (full load). 0 = none.\nHolley rates them in inHg: '65' = 6.5 inHg = 22 kPa; rule: half the idle vacuum.");
+            if (p_.powerValve_kPa > 0) {
+                ImGui::SameLine(); ImGui::TextDisabled("%.1f inHg", p_.powerValve_kPa / 3.386f);
+                SliderF("Power enrichment", &p_.powerEnrich, 0, 0.3f, "+%.2f", "What the power valve adds to the main jet (0.15 = +15 %, ~5-8 jet sizes).");
+            }
+        }
+        if (t == (int)CarbType::VacuumSec4)
+            SliderF("Secondary spring", &p_.secondaryOpen, 0.2f, 2.0f, "%.2f kPa", "Venturi depression where the diaphragm starts to open the secondaries (full at ~13x).\nLighter spring = earlier. Holley's stock spring: ~2200 rpm on a 350 at full throttle.");
+        if (t == (int)CarbType::Progressive2 || t == (int)CarbType::MechSec4)
+            SliderF("Secondaries start at", &p_.secondaryOpen, 0.0f, 0.9f, "%.2f of pedal", "Progressive linkage: where the secondaries begin; all reach full open together.");
+        Check("Carb heat (hot-air intake)", &p_.carbHeat);
+        Help("Warm air from a stove on the exhaust manifold (~40 K): melts and prevents carburettor ice, costs power\n"
+             "(thinner air, richer mixture). Icing: the venturi air cools by the fuel evaporating and by its expansion,\n"
+             "up to ~35 K below ambient (UK CAA) - in humid air below ~20 C ice grows on the plate (Environment > Humidity).");
+        ImGui::Text("Main-jet AFR ~%.1f   nozzle signal %.2f kPa   idle circuit %.0f %%", 12.8f / std::max(0.3f, p_.mainJet), tel_.carbSignalKPa, tel_.carbIdleShare * 100.0f);
+        if (staged) { ImGui::SameLine(); ImGui::Text("  secondaries %.0f %%", tel_.carbSecondary * 100.0f); }
+        if (carbHasNeedle(t)) { ImGui::SameLine(); ImGui::Text("  %s %.0f %%", t == (int)CarbType::CV ? "piston" : "slide", tel_.carbPiston * 100.0f); }
+        if (p_.powerValve_kPa > 0 && !carbHasNeedle(t)) { ImGui::SameLine(); ImGui::Text("  power valve %s", tel_.carbPowerValve > 0.5f ? "OPEN" : "shut"); }
+        ImGui::Text("Venturi air %.0f C   metal %.0f C   ice %.0f %%%s", tel_.carbVenturiC, tel_.carbSurfaceC, tel_.carbIce * 100.0f,
+                    tel_.carbPercGs > 0.0f ? "   percolating (hot soak)" : "");
+        if (tel_.carbIce > 0.05f) ImGui::TextColored(ImVec4(0.55f, 0.8f, 1.0f, 1), "Carburettor ice is closing the throttle - turn on carb heat.");
     }
     ImGui::Text("Measured AFR %.2f   MAP %.1f kPa   air %.1f g/s", tel_.afr, tel_.mapKPa, tel_.airFlow);
+
+    // ---- crankcase ventilation and evaporative emissions (S7)
+    if (hasCrankcaseVent(p_)) {
+        ImGui::SeparatorText("Crankcase ventilation");
+        Combo("Crankcase vent", &p_.pcvType, pcvTypeNames());
+        Help("Blow-by (gas leaking past the rings) fills the crankcase. PCV valve: the manifold vacuum draws it into the\n"
+             "intake through a metering valve (little at idle, most at light load), fresh air comes in through the\n"
+             "breather behind the MAF; at full load / boost it goes out the breather into the intake. Breather: straight\n"
+             "into the intake (diesel closed crankcase ventilation, motorcycles). Road draft tube: vented to the air.");
+        SliderF("Ring wear", &p_.ringWear, 0, 2, "%.2f", "0 = new, 1 = worn (about twice the blow-by - due for a rebuild), 2 = broken / stuck ring.\n"
+                "More blow-by: less compression and power, more gas (and fuel / oil vapour) through the PCV.");
+        Combo("PCV fault", &p_.pcvFault, pcvFaultNames());
+        Help("Stuck-open valve: a vacuum leak at idle (more idle air; the MAF still sees it). Cracked PCV hose: unmetered air\n"
+             "into the manifold - lean idle and a positive fuel trim on a MAF engine. Blocked breather: the crankcase\n"
+             "pressurises at load (oil leaks, the blow-by has nowhere to go).");
+        ImGui::Text("Blow-by %.1f L/min (%.2f g/s)   crankcase %+.2f kPa   PCV %.2f g/s   breather %+.2f g/s%s", tel_.blowbyLpm, tel_.blowbyGs,
+                    tel_.crankcaseKPa, tel_.pcvGs, tel_.breatherGs, tel_.breatherGs > 0 ? " (out)" : "");
+        if (tel_.pcvLeakGs > 0.001f) { ImGui::SameLine(); ImGui::TextColored(ImVec4(1, 0.6f, 0.3f, 1), "   leak %.2f g/s", tel_.pcvLeakGs); }
+        ImGui::Text("Fuel in the oil %.2f %%   evaporating %.3f g/s   fuel vapour into the intake %.3f g/s", tel_.oilFuelPct, tel_.oilFuelGs, tel_.ccFuelGs);
+        ImGui::PushItemWidth(ImGui::GetFontSize() * 8);
+        ImGui::SliderFloat("##oilfuel", &p_.oilFuel_pct, 0, 8, "%.1f %%");
+        ImGui::PopItemWidth();
+        ImGui::SameLine();
+        if (ImGui::Button("Set fuel in oil")) ++p_.oilFuelRequest;
+        ImGui::SameLine();
+        if (ImGui::Button("Oil change")) { p_.oilFuel_pct = 0; ++p_.oilFuelRequest; }
+        Help("Fuel gets into the oil from the blow-by (condensing in cold oil) and from the walls of a cold engine running\n"
+             "rich. Short trips build it up (a few %%); hot oil gives it back as vapour through the PCV - the mixture goes\n"
+             "rich and the closed loop takes fuel out (Mazda / NHTSA bulletins: P0172 after many short trips).");
+    }
+    if (!isDiesel(p_)) {
+        ImGui::SeparatorText("Evaporative emissions (EVAP)");
+        SliderF("Charcoal canister", &p_.canister_L, 0, 3, "%.1f L", "0 = none. Holds the fuel vapour the tank breathes out as it warms and when refuelling\n"
+                "(~110 g per litre of charcoal). The purge valve lets the manifold vacuum draw air through it into the\n"
+                "intake - fuel the injectors were not told about. Carburettor: purged through a port the throttle uncovers.");
+        if (hasEvap(p_)) {
+            Combo("Purge valve fault", &p_.evapFault, evapFaultNames());
+            Help("Stuck open: the canister purges all the time - a rough, rich idle (worst after refuelling / a hot day).\n"
+                 "Stuck shut: the canister fills up and vapour escapes to the air.");
+            char b[96];
+            std::snprintf(b, sizeof(b), "%.0f g (%.0f %%)", tel_.canisterG, tel_.canisterPct);
+            ImGui::ProgressBar(tel_.canisterPct * 0.01f, ImVec2(-170, 0), b);
+            ImGui::SameLine(); ImGui::TextUnformatted("Canister load");
+            ImGui::Text("Purge valve %.0f %%   air %.2f g/s   vapour %.3f g/s   tank %.0f C   lost to the air %.1f g", tel_.purgeDuty * 100.0f,
+                        tel_.purgeGs, tel_.purgeHcGs, tel_.tankC, tel_.evapLossG);
+            ImGui::PushItemWidth(ImGui::GetFontSize() * 8);
+            ImGui::SliderFloat("##canload", &p_.canisterLoad_pct, 0, 100, "%.0f %%");
+            ImGui::PopItemWidth();
+            ImGui::SameLine();
+            if (ImGui::Button("Set canister load")) ++p_.canisterRequest;
+            Help("E.g. 100 %% = a car parked all day in the sun, then started: the first purge brings a lot of vapour.");
+            if (p_.fuelSystem == FuelSystem::EFI)
+                ImGui::TextDisabled("ECU purge: duty %.0f %% (ramp %.0f %%)   expects %.2f g/s air x %.2f g vapour per g = %.3f g/s",
+                                    tel_.ecuPurgeDuty * 100.0f, tel_.ecuPurgeRamp * 100.0f, tel_.ecuPurgeAirGs, tel_.ecuPurgeConc, tel_.ecuPurgeFuelGs);
+        }
+    }
     ImGui::PopItemWidth();
 }
 

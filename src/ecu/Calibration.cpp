@@ -1,6 +1,8 @@
 #include "ecu/Calibration.h"
 #include "sim/EngineParams.h"
 #include "sim/Fuel.h"
+#include "sim/Intake.h"
+#include "sim/Breathing.h"
 #include "core/MathUtil.h"
 #include <algorithm>
 #include <cmath>
@@ -23,6 +25,8 @@ const TableInfo kTables[kCalTableCount] = {
     {"soi",      "Start of injection", "rpm", "fuel mg", "deg BTDC", -10, 40, 0.25f},
     {"egr",      "EGR valve", "rpm", "fuel mg", "%", 0, 100, 1},
     {"rail",     "Rail pressure (common rail)", "rpm", "fuel mg", "bar", 100, 3000, 10},
+    {"inj_timing", "Injection timing",  "rpm", "MAP kPa", "deg",    0, 1080, 1},
+    {"purge",    "EVAP purge duty",    "rpm", "MAP kPa", "%",      0, 100, 1},
 };
 const TableInfo kCurves[kCalCurveCount] = {
     {"crank_afr", "Cranking AFR",           "coolant C",  "", "AFR", 6, 16, 0.1f},
@@ -45,6 +49,10 @@ const TableInfo kCurves[kCalCurveCount] = {
     {"flex_cold",  "Flex fuel: cold enrichment", "alcohol %", "", "%", 0, 400, 1},
     {"flex_knock", "Flex fuel: knock threshold", "alcohol %", "", "x", 0.5f, 3, 0.05f},
     {"glow_preheat", "Glow plug pre-heat time", "coolant C", "", "s", 0, 30, 0.5f},
+    {"charge_bias", "Charge temp: ECT bias", "air flow g/s", "", "%", 0, 100, 0.5f},
+    {"fuel_temp_fuel", "Fuel temp correction", "fuel C", "", "%",   -15, 15, 0.1f},
+    {"dead_press", "Dead time by fuel pressure", "diff. bar", "", "ms", -1, 1, 0.005f},
+    {"short_pulse", "Short pulse adder", "effective ms", "", "ms", -0.5f, 0.5f, 0.005f},
 };
 const TriggerInfo kTriggers[kTrigCount] = {
     {"60-2 (Bosch)", 60, 1, false},
@@ -74,6 +82,8 @@ const char* kActNames[kActCount] = {"Warning only", "Ignition retard", "Boost re
 const TriggerInfo& triggerInfo(int pattern) { return kTriggers[clampv(pattern, 0, kTrigCount - 1)]; }
 const char* triggerNames() { return "60-2 (Bosch)\0" "36-1\0" "36-2-2-2 (fast sync)\0" "24-1\0" "12-1\0" "4 teeth + cam tooth (distributor style)\0"; }
 const char* injModeNames() { return "Sequential\0Semi-sequential\0Batch fire\0"; }
+const char* injTimingRefNames() { return "Start of pulse\0Centre of pulse\0End of pulse\0"; }
+const char* chargeTempModeNames() { return "IAT + fixed offset\0Estimated (IAT / ECT by air flow)\0"; }
 const TableInfo& calTableInfo(int id) { return kTables[clampv(id, 0, kCalTableCount - 1)]; }
 const TableInfo& calCurveInfo(int id) { return kCurves[clampv(id, 0, kCalCurveCount - 1)]; }
 const ProtInfo& protInfo(int id) { return kProts[clampv(id, 0, kProtCount - 1)]; }
@@ -84,7 +94,7 @@ Table2D& calTable(Calibration& c, int id) {
     case kCalVeTps: return c.veTps; case kCalLambda: return c.lambda; case kCalIgnition: return c.ignition;
     case kCalLtft: return c.ltft; case kCalBoostTarget: return c.boostTarget; case kCalVtc: return c.vtcMap;
     case kCalDieselFuel: return c.dieselFuel; case kCalSoi: return c.soi; case kCalEgr: return c.egrMap;
-    case kCalRail: return c.railMap;
+    case kCalRail: return c.railMap; case kCalInjTiming: return c.injTiming; case kCalPurge: return c.purgeMap;
     default: return c.veMap;
     }
 }
@@ -99,6 +109,8 @@ Curve1D& calCurve(Calibration& c, int id) {
     case kCalGearSpark: return c.gearSpark;
     case kCalFlexFuel: return c.flexFuel; case kCalFlexSpark: return c.flexSpark;
     case kCalFlexCold: return c.flexCold; case kCalFlexKnock: return c.flexKnock; case kCalGlowPreheat: return c.glowPreheat;
+    case kCalChargeBias: return c.chargeBias; case kCalFuelTemp: return c.fuelTempFuel;
+    case kCalDeadPress: return c.deadPress; case kCalShortPulse: return c.shortPulse;
     default: return c.crankAfr;
     }
 }
@@ -289,6 +301,48 @@ void generateCalibration(EngineParams& p) {
     c.autoTune = p.veLearning ? 1 : 0;
     c.closedLoop = p.veLearning ? 1 : 0;
 
+    // ---- fuel model / injector characterisation (S1 / S2): what a calibrator measures on this engine and injector -
+    //      the charge heating of its runners (Intake.h chargeHeatShare), the injector's flow-bench data (dead time
+    //      over pressure, short pulse adder from its needle - Intake.h), the fuel's density over temperature
+    c.chargeTempMode = kChargeEstimate;
+    c.chargeTempOffset = 15;
+    {
+        // air flow axis: up to the engine's full-load flow (~1.2 g per litre and intake event at 1 bar, x boost)
+        const double airMax = std::max(5.0, ratedDisplacementL(p) * 1.2 * std::max(1000.0, (double)p.revLimit) / 120.0 * (1.0 + maxBoost));
+        static const double fr[kCurveMax] = {0, 0.005, 0.01, 0.02, 0.04, 0.08, 0.15, 0.3, 0.6, 1.0};
+        Curve1D& cb = c.chargeBias;
+        cb.n = kCurveMax; cb.locked = 0;
+        for (int i = 0; i < kCurveMax; ++i) {
+            cb.x[i] = (float)(std::round(airMax * fr[i] * 10.0) / 10.0);
+            if (i > 0 && cb.x[i] <= cb.x[i - 1]) cb.x[i] = cb.x[i - 1] + 0.1f;
+            cb.v[i] = (float)(std::round(100.0 * chargeHeatShare(p, cb.x[i] * 1e-3) * 2.0) / 2.0);
+        }
+    }
+    {
+        // 100 x (1 / (the mass an injector passes at T, relative to 20 C) - 1), for the fuel the engine runs on
+        const double alc = fuelProps(fuelTypeBlend(p.fuelType)).alcoholPct;
+        const double beta = 0.95e-3 + 0.2e-3 * clampv(alc / 100.0, 0.0, 1.0);
+        static const float xs[] = {-20, 0, 20, 40, 60, 80, 100};
+        Curve1D& cf = c.fuelTempFuel;
+        cf.n = 7; cf.locked = 0;
+        for (int i = 0; i < 7; ++i) {
+            const double rel = (1.0 - beta * (xs[i] - 15.0)) / (1.0 - beta * 5.0);
+            cf.x[i] = xs[i];
+            cf.v[i] = (float)(std::round(100.0 * (1.0 / std::sqrt(rel) - 1.0) * 100.0) / 100.0);
+        }
+    }
+    setCurve(c.deadPress, {1, 2, 3, 4, 5, 6, 8, 10}, [](double bar, const EngineParams&) {
+        return std::round(kInjDeadPerBar * 1e3 * (bar - 3.0) * 1000.0) / 1000.0; }, p);
+    setCurve(c.shortPulse, {0, 0.05f, 0.1f, 0.15f, 0.2f, 0.25f, 0.3f, 0.35f, 0.4f, 0.6f}, [](double ms, const EngineParams& pp) {
+        const double dead = std::max(0.0, (double)pp.comp.injDeadTime_ms) * 1e-3;
+        const double open = std::max(1e-9, ms * 1e-3);
+        return std::round((injectorPulseFor(open, dead) - (open + dead)) * 1e3 * 1000.0) / 1000.0; }, p);
+    // injection timing: the engine's injection angle everywhere, as the start of the pulse (what it was before the
+    // ECU had a timing table)
+    for (int r = 0; r < kTabMax; ++r)
+        for (int k = 0; k < kTabMax; ++k) c.injTiming.v[r][k] = (float)wrapPos(p.injectionAngle, cycleDeg(p));
+    c.injTimingRef = kInjRefStart;
+
     // ---- cam control: VTEC crossover at ~70 % of the limit under load, VTC advance for mid-range torque and
     //      little overlap at idle / light load (stable idle, little exhaust pulled back on the overrun)
     c.vtecRpm = (float)(std::round(0.68 * p.revLimit / 100.0) * 100.0);
@@ -326,6 +380,17 @@ void generateCalibration(EngineParams& p) {
         }
         for (int r = 0; r < kTabMax; ++r) for (int k = 0; k < kTabMax; ++k) t.v[r][k] = 0;
     }
+    // ---- EVAP purge (S7): a starting point, not from a source - a little at idle (the vapour is a large share of so
+    //      little fuel), most at part load, none at full load (open loop) or without vacuum
+    for (int r = 0; r < kTabMax; ++r)
+        for (int k = 0; k < kTabMax; ++k) {
+            const double rpm = c.purgeMap.x[k], map = c.purgeMap.y[r];
+            const double idle = 1.0 - smoothstep(900.0, 1600.0, rpm);
+            const double part = 1.0 - smoothstep(75.0, 90.0, map);
+            c.purgeMap.v[r][k] = (float)std::round(part * (25.0 + (80.0 - 25.0) * (1.0 - idle)));
+        }
+    c.purgeMinEct = 70; c.purgeDelay = 10; c.purgeRamp = 5; c.purgeTrimLimit = 15; c.purgeLearn = 1;
+    c.purgeFlowGs = (float)(std::round(orificeFlow(kPurgeCdA, 101325.0, 298.15, 30000.0) * 1e3 * 100.0) / 100.0);
     // ---- knock control
     c.knockControl = 1; c.knockThreshold = 1.0f; c.knockRetardStep = 1.5f; c.knockMaxRetard = 10; c.knockRecover = 1.0f;
     c.knockMinRpm = 1200;

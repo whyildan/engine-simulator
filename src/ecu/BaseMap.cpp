@@ -56,7 +56,8 @@ bool measureBaseMap(const EngineParams& pIn, Calibration& out, BaseMapProgress* 
     p.cal.loadMode = LoadMode::SpeedDensity;
     defaultSensorConfig(p.sensors);
     const double ambT = p.ambientTemp_C + 273.15;
-    const double ecuT = ambT + 15.0;                    // the ECU's charge temperature (IAT + 15 K)
+    // the VE the ECU needs is relative to its own charge temperature (S1: the IAT / ECT estimate) - averaged over
+    // each point's measuring window
     const Table2D& ax = p.cal.veMap;
     // rpm samples: dense at the low end (closed-throttle air goes like 1/rpm there), then spread
     std::vector<int> pick = {0, 1, 2, 4, 6, 9, 12, 15};   // 500, 750, 1000, 1500, then spread
@@ -90,12 +91,12 @@ bool measureBaseMap(const EngineParams& pIn, Calibration& out, BaseMapProgress* 
                 if (prog->cancel.load()) { cancelled = true; return; }
             }
             if (cancelled.load()) return;
-          double est = 0, ve = 0, map = 0, veAtm = 0;
+          double est = 0, ve = 0, map = 0, veAtm = 0, ecuT = ambT + 15.0;
           bool fired = false;
           const double tp = thr[ti];
           for (int pass = 0; pass < 4; ++pass) {
             e.ecu.veOverride = est * 100.0;            // 0 on the first pass: the generic table
-            double sMap = 0, sVe = 0, sLam = 0, sVeEcu = 0, sTgt = 0; int n = 0, nl = 0;
+            double sMap = 0, sVe = 0, sLam = 0, sVeEcu = 0, sTgt = 0, sT = 0; int n = 0, nl = 0;
             // settle until the point is steady: manifold pressure (plenums empty slowly at low rpm), trapped air
             // and mixture. After a big throttle step the port fuel film takes ~1 s to reach its new balance;
             // until then the mixture is off, which changes the exhaust and so the air being measured.
@@ -120,7 +121,7 @@ bool measureBaseMap(const EngineParams& pIn, Calibration& out, BaseMapProgress* 
                 e.step(dt, tp, 0.0);
                 double ve = 0;
                 for (int c = 0; c < e.cylinders(); ++c) ve += e.cyl(c).ve;
-                sVe += ve / e.cylinders(); sMap += e.intake.map(); ++n;
+                sVe += ve / e.cylinders(); sMap += e.intake.map(); sT += e.ecu.chargeTempK; ++n;
                 if (e.ecu.targetAfr > 0) {
                     double lam = 0;
                     for (int c = 0; c < e.cylinders(); ++c) lam += std::min(3.0, e.cyl(c).lambda);
@@ -128,6 +129,7 @@ bool measureBaseMap(const EngineParams& pIn, Calibration& out, BaseMapProgress* 
                 }
             }
             map = sMap / n; veAtm = sVe / n;            // trapped air relative to an atmospheric cylinder
+            ecuT = sT / n;
             ve = veAtm * (kPatm / map) * (ecuT / ambT);
             // like a calibrator with a wideband: scale the VE the ECU used by measured / target lambda, so the
             // map also covers fuel effects (port wetting, reversion standoff); air-based value if not firing
@@ -193,7 +195,7 @@ bool measureBaseMap(const EngineParams& pIn, Calibration& out, BaseMapProgress* 
 // ------------------------------------------------------------------ on-disk cache
 // Keyed by everything that defines the engine (driver inputs, sound, dyno, vehicle and the VE maps
 // themselves are left out). Bump kBaseMapVersion when the physics changes.
-static constexpr uint32_t kBaseMapVersion = 34;   // 34: rpm columns measured in parallel, each on its own engine   // 33: back to the v30 physics (31 / 32 had pocket pops / partial burns)   // 30: exhaust acoustics (open end, resonators), dilution misfire threshold   // 29: burn duration from the laminar burning velocity (A4)   // 28: full Woschni, Livengood-Wu knock (A2, A3)   // 27: temperature-dependent gas properties, rich-burn CO / H2 (A1)   // 26: knock needs end-gas pressure (no part-load knock)   // 25: fuels (heating value 43.5 MJ/kg, charge cooling by evaporation)   // 24: energy-neutral pipe / volume coupling (no self-excited ringing)   // 23: mass-weighted exhaust temperature (pipe wave speed)   // 22: reversion through the throttle keeps its fuel   // 21: trigger sync, dwell-limited spark (Phase 7)   // 20: valvetrain dynamics, turbo maps, intercooler core, cell fan (Phase 6)   // 17: VTEC crossover columns, afterfire needs oxygen   // 16: afterfire heat in the exhaust (Phase 5)   // 9: faster low-load burn, 10: idle-valve test points   // 2: burn-start jitter fix, 5: iterate VE to the target mixture + settle until steady, 6: drop non-firing points, 7: Phase 3
+static constexpr uint32_t kBaseMapVersion = 36;   // 36: blow-by past the rings, PCV / breather flows into the intake (S7)   // 35: charge heated by the runner / port walls, IAT reaches the ports, ECU charge temperature estimate, fuel temperature, injector short pulses (S1 / S2)   // 34: rpm columns measured in parallel, each on its own engine   // 33: back to the v30 physics (31 / 32 had pocket pops / partial burns)   // 30: exhaust acoustics (open end, resonators), dilution misfire threshold   // 29: burn duration from the laminar burning velocity (A4)   // 28: full Woschni, Livengood-Wu knock (A2, A3)   // 27: temperature-dependent gas properties, rich-burn CO / H2 (A1)   // 26: knock needs end-gas pressure (no part-load knock)   // 25: fuels (heating value 43.5 MJ/kg, charge cooling by evaporation)   // 24: energy-neutral pipe / volume coupling (no self-excited ringing)   // 23: mass-weighted exhaust temperature (pipe wave speed)   // 22: reversion through the throttle keeps its fuel   // 21: trigger sync, dwell-limited spark (Phase 7)   // 20: valvetrain dynamics, turbo maps, intercooler core, cell fan (Phase 6)   // 17: VTEC crossover columns, afterfire needs oxygen   // 16: afterfire heat in the exhaust (Phase 5)   // 9: faster low-load burn, 10: idle-valve test points   // 2: burn-start jitter fix, 5: iterate VE to the target mixture + settle until steady, 6: drop non-firing points, 7: Phase 3
 static std::string g_cacheDir;
 void setBaseMapCacheDir(const std::string& dir) { g_cacheDir = dir; }
 
@@ -216,6 +218,7 @@ static uint64_t engineKey(const EngineParams& in) {
     p.comp.repairCount = 0; p.comp.allowFailure = 0;
     p.coldStart = 0;
     p.refuelRequest = 0; p.refuelType = 0; p.refuelLitres = 0; p.drainRequest = 0;
+    p.oilFuelRequest = 0; p.oilFuel_pct = 0; p.canisterRequest = 0; p.canisterLoad_pct = 0;   // (bench state, S7)
     std::memset(&p.cal.veMap.v, 0, sizeof(p.cal.veMap.v)); std::memset(&p.cal.veTps.v, 0, sizeof(p.cal.veTps.v));
     p.cal.veMap.locked = p.cal.veTps.locked = 0; p.cal.autoTune = 0; p.cal.closedLoop = 0;
     // Phase 3 control settings (trims, knock, idle, boost control, protection) do not change the measured air

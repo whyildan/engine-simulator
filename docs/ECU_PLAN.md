@@ -1572,6 +1572,161 @@ pipe V8 belum ter-render").
 - **Batas**: X / H pipe tidak punya sumber akademik (hanya praktisi) — fisikanya sambungan waveguide yang sudah ada;
   konstanta katup sekuensial dipilih; paper SAE 941030 / 910624 berbayar (abstrak saja).
 
+### Rencana ECU standalone + jenis bahan bakar (disetujui 2026-11-29)
+Permintaan: "lebih banyak jenis sistem injeksi dan karburator" + "kaya ECU standalone (Link, Haltech), apa yang kurang?".
+Urutan: **S1 + S2** ✅ → **E1** ✅ (katalog + sirkuit karbu) → **S7** ✅ (EVAP purge + PCV) → S3 (knock ala standalone) → S4 (output
+tambahan: kipas, pompa bensin PWM, water/meth, intercooler spray, A/C, shift light, pit limiter) → E2 (injeksi mekanis:
+K/KE-Jetronic, Hilborn, Kugelfischer) → E3 (GDI + dual port/DI) → S5 (map switching, tabel bebas, GP output, virtual aux)
+→ S6 (triggerscope, kode fault, delay lambda per bank). Tiap paket dites dan dilaporkan sebelum lanjut. Rencana lengkap
+dengan referensi per paket: rencana sesi 2026-11-29 (Zhao/Lai/Harrington 1999; Kasseris & Heywood SAE 2012-01-1275;
+Ikoma SAE 2006-01-1259; Bosch K-Jetronic; Hilborn; Holley; Quadrajet; Weber DCOE; SU; Mikuni VM; carb icing CASA/FAA).
+
+### S1 + S2 – model bahan bakar dan data injektor ala ECU standalone ✅ (2026-11-29)
+Dibanding Link G4X (mode "Modelled": charge temp estimation, short pulse adder, timing injeksi start/centre/end) dan
+Haltech: kompensasi tekanan bahan bakar diferensial **sudah ada**; yang kurang dan sekarang ditambahkan:
+- **Fisika: udara isap dipanaskan dinding runner + port** (sebelumnya port bensin terkunci di suhu lingkungan + 15 K —
+  IAT, boost/intercooler, dan suhu mesin tidak pernah sampai ke silinder). Efektivitas penukar panas 1 − e^(−NTU),
+  h dari Dittus–Boelter (Incropera & DeWitt pers. 8.60), Nu minimum 12 (dipilih: aliran berdenyut), luas dinding =
+  runner + ±80 mm port (dipilih), dinding = suhu coolant. Plenum NA kini mengikuti IAT (heat soak ikut). I4 K20:
+  idle +17,8 K di atas plenum, gas penuh 6000 rpm +7,6 K (dulu tetap +15 K).
+- **ECU: estimasi suhu muatan** (Link "charge temp estimate", Adaptronic "heat soak %"): IAT + bias% × (ECT − IAT),
+  bias = kurva atas aliran udara yang dihitung ECU sendiri; base map mengisi kurva dari fisika mesin itu. Mode lama
+  (IAT + offset tetap) tetap ada; kalibrasi lama yang dimuat otomatis tetap di mode lama (VE-nya disetel begitu).
+  Hasil: +20 °C suhu lingkungan menggeser campuran idle 0,5 % (estimasi) vs 2,5 % (IAT + 15 K).
+- **Suhu bahan bakar** (sensor baru): rail/bowl menghangat dengan mesin (returnless lebih panas, hot soak saat mati;
+  porsi dan τ 90 s dipilih); koefisien muai 0,95e-3/K bensin, 1,1e-3 etanol, 1,2e-3 metanol (CRC Handbook; ASTM
+  D1250); massa lewat orifis ∝ √ρ. ECU: kurva koreksi (base map = fisika: +1,97 % pada 60 °C).
+- **Injektor nonlinear pulsa pendek** (istilah SAE J1832: opening/closing time, offset, linear flow range): jarum
+  naik selama 0,5 ms setelah delay listrik, tetap 0,4 ms setelah drive mati, menutup 0,3 ms (dipilih); pulsa terlalu
+  pendek berbalik sebelum angkat penuh. ECU: **short pulse adder** (base map = data flow-bench injektor terpasang).
+  Hasil: 2600 cc/min di K20 idle (0,31 ms efektif): tanpa adder lambda ×1,133, dengan adder ×0,981.
+- **Dead time ∝ tekanan** (+0,03 ms/bar sekitar 3 bar, dipilih) + kurva ECU "dead time by fuel pressure".
+- **Tabel timing injeksi** rpm × MAP, acuan start / centre / end of pulse (dulu satu sudut di parameter mesin yang
+  sebenarnya menandai *awal* pulsa walau labelnya "End of injection"). Penjadwalan: sekali per periode, boleh telat ¼
+  periode bila titik mulai bergeser mundur, dipersenjatai lagi setengah periode setelah injeksi terakhir (versi
+  pertama mempersenjatai dari titik mulai yang bergeser → dua injeksi per siklus dengan acuan "end").
+- Base map v35 (diukur ulang otomatis). Tes: `fuel_model_test`.
+- **Efek samping ke preset boost, diperbaiki di kalibrasinya**: muatan intercooler 45–70 °C kini benar-benar sampai ke
+  silinder, jadi preset yang retard boost-nya 4–5°/bar knock di gas penuh (75 % rev limit, kipas dyno 50 km/h):
+  16 I4 turbo retard knock 3,8°, 18 13B-REW 5,2°, 19 I6 drag 9,9° (proteksi knock aktif), 20 V6 centrifugal 5,1°.
+  Sweep retard tambahan per bar → retard boost baru = batas knock dikurangi margin (dipilih; aturan praktis tuner
+  ±1°/psi ≈ 14°/bar): 16 → 9°/bar, 18 → 13°/bar, 20 → 11°/bar; 19 (1,9 bar pada 8,8:1) memakai race fuel RON 104
+  (dengan RON 95 batas knock-nya di sekitar TDC) dan 8°/bar. Hasil: tanpa retard knock, KI maksimum 0,71–0,81;
+  torsi 16: 308, 18: 280, 19: 618, 20: 554 Nm. Preset 17 / 33 / 34 / 35 sudah aman (KI ≤ 0,42) dan tidak diubah.
+  Catatan untuk S3: sensor knock rotary di 6000 rpm sudah memicu retard pada KI ±0,8 (noise floor naik dengan rpm).
+
+### E1 – jenis karburator dan sirkuitnya ✅ (2026-11-30)
+Karbu lama = satu rumus campuran (AFR 12.8 / mainJet di sinyal penuh, 13 / idleMixture saat idle, blend di antaranya).
+Sekarang dibangun dari sirkuitnya (`src/sim/Carburetor.h/.cpp`, dipanggil dari `IntakeSystem::stepAir`):
+- **Fisika karbu elementer** (Heywood ch. 7; persamaan sama di NACA Report 49 dan catatan AMIE): depresi venturi dari
+  aliran udara (Cd 0.9, ekspansibilitas gas di throat ISO 5167-4), jet utama ~ √(Δp_nozzle − ρ_f g h). Booster venturi
+  ×2.5 (side-draft auxiliary venturi ×3 – dipilih). Tinggi bahan bakar di bawah nozzle 10 mm (Heywood "orde 10 mm",
+  contoh buku 4 mm – dipilih): main baru mengalir setelah sinyal mengangkatnya → kurus di aliran rendah. **Air bleed /
+  air corrector** (1 = terkompensasi): tanpa bleed campuran makin kaya di aliran tinggi (gas throat memuai, 1/Y), nilai
+  > 1 lebih kurus di aliran tinggi. **Ketinggian / udara panas**: jet tetap → F/A ∝ 1/√ρ_udara (AMIE; Holley: satu
+  nomor jet per 2000 ft). Jet dianggap disetel di permukaan laut, 25 °C.
+- **Sirkuit idle + progression**: idle port di bawah pelat + slot transfer di tepi pelat, diberi bahan bakar oleh
+  vakum manifold; mengukur udara yang lewat celah pelat. Slot transfer aktif sampai 3.5 % luas bore primer, lalu
+  berada di atas pelat. Meredup saat main nozzle mengalir (manual Holley 2300C/4160: idle diberi dari main well) –
+  komplementer terhadap aliran main (dipilih). Lift 1 kPa (dipilih).
+- **Power valve**: terbuka di bawah vakum (rating Holley dalam inHg: "65" = 6.5 inHg = 22 kPa; aturan: setengah vakum
+  idle – blog Holley), +15 % (5–8 ukuran jet, EngineLabs; buku: F/A 0.064 → 0.08). Jet utama tipe yang memakai power
+  valve dirancang kurus (12.8 × 1.15): **tanpa / power valve buntu → WOT kurus** (λ ×1.12 di test).
+- **Pompa akselerasi**: model lama (dipertahankan); double pumper: pompa kedua di linkage sekunder.
+- **Tipe** (`carbType`, `applyCarbType` memberi setelan khas):
+  - *Fixed venturi*: semua barrel bersama (default, juga untuk file lama: kini dengan power valve 22 kPa).
+  - *Progressive 2-barrel*: sekunder mulai di 2/3 langkah primer, penuh bersama (US Army OD1620; CARB EO D-133 ±68 %);
+    tanpa power valve: primer di-jet ekonomis (14.2), sekunder kaya (11.65) – dipilih.
+  - *4-barrel vacuum secondaries*: diafragma dibuka sinyal venturi primer + sekunder (port di kedua bore), check ball
+    memperlambat buka (τ 0.35 s), menutup cepat; mulai di `secondaryOpen` kPa, penuh di ~13× (dari tabel pegas Holley
+    20-13: pegas standar mulai ±2240, penuh ±8160 rpm di 350 CID – sinyal ∝ rpm²). Lockout: sekunder tidak buka sebelum
+    primer ±0.45–0.85.
+  - *4-barrel mechanical secondaries*: linkage progresif (mulai di 0.4 pedal – dipilih), pompa kedua; di rpm rendah
+    sinyal primer runtuh (test: 0.40 vs 1.32 kPa di 1500 rpm) – bog (lembar Holley: bog 2000–3000 rpm).
+  - *Side-draft twin-choke* (Weber DCOE): satu choke per silinder (memaksa ITB), tanpa power valve, air corrector.
+  - *CV / SU*: piston naik sampai depresi rata-rata di atasnya (inersia ±30 ms) = berat + pegas (`cvDepression_kPa`,
+    1.5 kPa – dipilih; angka bersumber tidak ditemukan, forum: ±1.1 kPa untuk piston SU 250 g tanpa pegas). Celah
+    piston = hambatan seri dengan throttle; dekat lift penuh hilang (pemulihan tekanan venturi). Damper oli menahan
+    naik, tidak menahan turun (calverst.com). Jarum: campuran tengah 13.8, ke main jet di lift penuh.
+  - *Slide* (Mikuni VM / Amal / Keihin): slide = throttle (luas segmen lingkaran), depresi dari celah slide; pilot
+    0–1/4, cutaway 1/8–1/4 (±8–10 % fuel, Mikuni VM Super Tuning Manual gbr. 17 → 10 %/mm), jarum 1/4–3/4, main jet
+    3/4–penuh.
+- **Icing**: udara venturi didinginkan penguapan bahan bakar (50 % menguap di venturi) + ekspansi (venturi, dan pelat
+  dengan recovery 0.7) → hingga ±35 K di bawah ambient (UK CAA Safety Sense 14: hingga 35 °C; CASA: hingga 39 K;
+  paling parah di throttle tertutup); logam karbu mengikuti dengan τ 20 s + 10 % panas manifold; di bawah 0 °C uap air
+  di atas jenuh-es membeku (5 % tertangkap) → menutup luas throttle (± 1 mm es di tepi bore 5 mm = hampir menutup) dan
+  menyempitkan venturi (lebih kaya – CAA: es memperkaya). **Carb heat** (+40 K, dipilih) mencegah/mencairkan.
+  Parameter baru lingkungan: kelembapan relatif. Test: 5 °C / 90 % → es 14 % dalam 60 s; 30 °C / 30 % → tidak ada.
+- **Percolation (hot soak)**: mesin mati, bowl > 55 °C (+0.15 K per % alkohol; forum: ±60 °C "pasti", ASTM D4814
+  T(V/L=20) kelas 47–60 °C) → bahan bakar menetes ke intake ±2 mL/menit per 10 K (dipilih) → start panas kaya.
+- **Slosh**: jet ±25 mm di depan pusat bowl (dipilih): akselerasi kendaraan a menurunkan level di jet sebesar
+  25 mm × a/g → kurus di aliran rendah (sumber tidak memberi angka; bentuk: permukaan miring atan(a/g)).
+- **Preset**: 4 V8 → 4-barrel vacuum secondaries (pegas ringan 0.6 kPa: mulai ±2000 rpm), 9 V-twin → CV 40 mm + pompa,
+  10 thumper → flat slide + pompa, 25/30/31 dua-tak → slide, **baru 36: I4 1.6 twin Weber DCOE (Lotus Twin Cam-style)**.
+  Builder: ≥6 silinder 4-barrel vacuum, 2–5 progressive 2-barrel, 1 silinder / dua-tak slide.
+- UI: Engine Setup → Fuel: tipe + parameter relevan per tipe + pembacaan (sinyal nozzle, sekunder, piston/slide,
+  power valve, porsi sirkuit idle, suhu udara venturi / logam, es, percolation); Environment: kelembapan. Peta aliran
+  menamai tipe; tampilan 3D: body karbu + float bowl per choke (side-draft / slide / CV), dome CV, menara slide.
+- Hasil (preset lama vs model lama): idle λ 0.89–0.96 (lama 0.89–0.94), WOT 0.87–0.91 (sama), part throttle 0.9–1.0;
+  CV: depresi 1.50–1.59 kPa di part load, torsi WOT dalam 3 % fixed venturi.
+- **Batasan**: efek damper CV hanya dari kompresibilitas + hambatan celah piston (dalam model orifis yang konsisten,
+  udara dan bahan bakar sama-sama mengikuti depresi celah → tidak ada pengayaan besar tanpa profil jarum khusus);
+  test hanya memastikan piston tertahan, depresi naik (19.7 vs 12.2 kPa) dan tidak lebih kurus. Model Quadrajet (air
+  valve, metering rod) tidak terpisah – masuk "vacuum secondaries". Ukuran venturi primer/sekunder sama.
+- Tes: `carb_test`.
+
+### S7 – blow-by, ventilasi bak oli (PCV) dan EVAP purge ✅ (2026-11-30)
+Sebelumnya mesin 4-tak tidak punya blow-by sama sekali (lihat catatan di `Fuel.h`), jadi paket ini dimulai dari bocoran
+ring. Modul baru `src/sim/Breathing.h/.cpp`, dipanggil dari `Engine::step` setelah silinder; gasnya masuk ke intake lewat
+`IntakeSystem::addManifoldGas / addUpstreamGas`.
+- **Blow-by**: tiap silinder bocor ke bak oli lewat satu orifis (celah ring efektif ∝ bore, 1.8e-6 m²/m → ±0.15 mm² di
+  bore 86 mm), membawa komposisi muatan saat itu (udara, bahan bakar belum terbakar, gas buang) dan entalpinya. Kalibrasi di
+  antara dua patokan: DieselNet "Crankcase ventilation" (blow-by maksimum mesin baru = kW/180 dm³/s; aus = kW/90) – preset
+  bensin keluar ±0.7–0.8 dari patokan itu di 85 % rev limit, diesel (tekanan silinder lebih tinggi) ±1.5–2×; dan "jauh di
+  bawah 1 % aliran udara" (bensin ±0.35 %). `ringWear` 0 baru / 1 aus (blow-by ×2, test: ×1.98) / 2 ring patah. Celah ring
+  dan volume antar-ring (Namazian & Heywood SAE 820088) tidak dimodelkan – satu orifis, tanpa tunda. 2-tak (karter = pompa
+  bilas) dan rotary (apex leak sudah ada) tidak memakai model ini.
+- **Bak oli**: node gas (1 L per liter kapasitas + 1 L, dipilih) bersuhu oli. **Katup PCV**: plunger tirus – tanpa vakum
+  pegas menekannya ke dudukan (check valve backfire), terbuka antara 1–5 inHg (dipilih), luas buka maksimum di ±5 inHg,
+  1/4-nya di atas 15 inHg (versi pertama terbuka penuh di vakum rendah: 1.6 g/s udara PCV saat cranking membuat V8 karbu
+  preset 4 gagal hidup di parts_test) (bentuk kurva dari deskripsi industri: aliran kecil di 18–20 inHg,
+  terbesar dekat 5–10, turun saat beda tekanan hilang; pita toleransi US 4056085); ±1.5 cfm saat idle untuk V8 5.2 L →
+  diskalakan per liter (0.33 g/s di 2 L). Satu arah (check valve tutup saat boost). **Breather** dua arah ke intake di belakang
+  filter/MAF (udara segar masuk saat idle → dibaca MAF; saat beban penuh / boost blow-by keluar ke intake sebelum throttle /
+  kompresor); road draft tube (buang ke udara); breather tanpa katup (diesel CCV, motor ≤2 silinder <1.3 L – aturan dipilih).
+  Test: PCV 8 % udara idle, bak oli −0.19 kPa saat idle; turbo saat boost PCV 0, breather +0.89 g/s, bak oli +1.6 kPa.
+- **Gangguan**: katup PCV macet terbuka; **selang PCV retak** (1 mm² udara tak terukur ke manifold, ±7 % udara idle – test:
+  STFT mesin MAF +10 %, speed density hampir tidak berubah karena MAP melihatnya; bocor 2 mm² membuat mesin MAF misfire
+  kurus lalu mati); breather buntu (test: bak oli +33 vs +0.5 kPa di WOT – katup PCV hampir tertutup di vakum rendah, blow-by tidak punya jalan keluar; di mesin asli seal / dipstick yang mengalah, tidak dimodelkan).
+- **Bahan bakar di oli**: bahan bakar blow-by mengembun di oli dingin (50 % di bawah 40 °C, 0 di atas 90 °C – dipilih) +
+  dinding silinder mesin dingin (1 % bahan bakar terperangkap saat dingin total – dipilih); menguap kembali dengan τ 30 menit
+  di 95 °C, ×e per 10 K lebih dingin (dipilih) → lewat PCV → campuran kaya (buletin Mazda / NHTSA: P0172 setelah banyak
+  perjalanan pendek). Test: 3 % bahan bakar di oli panas → 0.02 g/s menguap, STFT idle −4.9 %. Tombol bench: set % / ganti oli.
+- **EVAP**: kanister karbon (BWC 11 g/dL = 110 g per liter; US 8864877: 8–15 g/dL), default 1.5 L untuk EFI bensin, 0 untuk
+  karbu/2-tak/diesel. Tangki menghangat ke ambient + 8 K saat pompa jalan (τ 30 menit, dipilih) → uap (Reddy SAE 892089:
+  VG = 0.00817·e^(0.2357·RVP)·(e^(0.0409·T2) − e^(0.0409·T1)) g per galon ruang uap, °F, psi); isi bensin → uap terdorong ke
+  kanister (persamaan AP-42 / MOBILE: 264.2·(−5.909 − 0.0949·ΔT + 0.0884·Td + 0.485·RVP) mg/L; test 1.39 g/L); kanister
+  penuh → bocor ke udara (dihitung). RVP dari kandungan alkohol (dipilih: 9 psi, E10 10, E85 6).
+- **Katup purge**: PWM, luas efektif 3 mm² (±0.7 g/s tercekik – dipilih, data katup Bosch tidak ditemukan), dead band 15 %
+  duty (US 5353770: di bawah ±20 % belum benar-benar terbuka). Uap per kg udara purge = muatan / (100 × volume kanister
+  udara) – kanister biasa bersih dalam 300–400 bed volume (US 10323553) → τ ±100 BV; maks 1 kg/kg (dipilih). Karbu: port di
+  atas pelat (ported vacuum), setengah aliran katup (dipilih).
+- **ECU** (`purgeStep`, tab Fuel Tuning > EVAP purge): tabel duty rpm × MAP (titik awal: 25 % idle, 80 % part load, 0 di
+  atas 90 kPa), hanya di closed loop + ECT ≥ 70 °C + setelah `purgeDelay` + ada vakum; ramp `purgeRamp` %/s, ditarik turun
+  0.5/s saat |STFT| > `purgeTrimLimit` (US 5351193 / US 5682862). Estimasi udara purge = `purgeFlowGs` × bentuk katup yang
+  sama; **belajar konsentrasi uap** dari STFT (diserahkan dari STFT seperti LTFT) → bahan bakar injektor dikurangi lebih
+  dulu; LTFT tidak belajar selama purge. Test (2500 rpm part load, kanister penuh): open loop duty 0; tanpa learning STFT
+  −11.8 %, dengan learning ±0 % (0.98 g uap per g udara); kanister turun saat purge.
+- **Gangguan EVAP**: katup purge macet terbuka (idle kaya kasar setelah isi bensin) / macet tertutup (kanister penuh).
+- UI: Engine Setup → Intake and fuel: "Crankcase ventilation" + "Evaporative emissions (EVAP)" (tipe, keausan ring,
+  gangguan, pembacaan, tombol bench); peta aliran: katup PCV (selang ke ujung plenum) dan kanister + jalur purge; log:
+  purge_duty, purge_hc, canister, pcv_flow, blowby, crankcase, oil_fuel. Versi base map 36 (blow-by + PCV mengubah VE).
+- Belum: tampilan 3D tidak menggambar PCV / kanister; uap purge memakai sifat bahan bakar cair (butana / pentana lebih
+  ringan, stoich ±15.4 – diabaikan); purge sebelum turbo (ejector venturi) tidak ada – di boost purge berhenti.
+- `ringWear < 0` = ring kedap (hanya untuk test rig, tidak ada di UI): `sim_tests` "motored closed cylinder" memeriksa
+  keseimbangan massa silinder sendiri.
+- Tes: `evap_pcv_test`.
+
 ## 5. Keputusan (sudah disepakati)
 
 1. **Urutan fase:** sesuai daftar di atas (1 Fondasi → 2 Kalibrasi → 3 Kontrol → 4 Monitoring → 5 Motorsport → 6 Lanjutan).

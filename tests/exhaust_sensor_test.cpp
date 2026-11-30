@@ -121,7 +121,9 @@ int main() {
     {
         std::printf("[protection] a choking turbine housing\n");
         EngineParams p = still(16);
-        p.turbineAR = 0.45f; p.wastegateBar = 1.6f;
+        // (A/R 0.33: since S1 the ~65 C charge after the intercooler reaches the cylinders - less mass per stroke at the
+        //  same boost, so a 0.45 housing no longer chokes: drive ratio 1.75; 0.40: 1.87, 0.36: 2.02)
+        p.turbineAR = 0.33f; p.wastegateBar = 1.6f;
         Simulator sim(p);
         start(sim, p);
         hold(sim, p, 5500, 1.0, 6.0);

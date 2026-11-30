@@ -95,13 +95,13 @@ enginesim.exe --preset 23 --section 11   # start with the bridge-port rotary, in
 | 1 | I3 1.0 EFI | 13 | Rotary 20B 3-rotor (street port) |
 | 2 | I6 3.0 EFI | 14 | Rotary 26B 4-rotor (peripheral port race) |
 | 3 | V6 3.5 EFI | 15 | Rotary 1-rotor carb |
-| 4 | V8 5.7 crossplane carb | 16 | I4 2.0 turbo (hot hatch) |
+| 4 | V8 5.7 crossplane, 4-barrel carb (vacuum secondaries) | 16 | I4 2.0 turbo (hot hatch) |
 | 5 | V8 4.5 flatplane EFI | 17 | V8 6.2 Roots blower |
 | 6 | V10 5.2 EFI | 18 | **Rotary 13B sequential twin turbo (13B-REW-style)** |
 | 7 | V12 6.0 EFI | 19 | I6 3.0 big single turbo + anti-lag |
 | 8 | Flat-4 2.5 boxer (unequal headers) | 20 | V6 3.5 centrifugal supercharger |
-| 9 | V-twin 1.6 45° carb | 21 | I5 2.5 EFI |
-| 10 | Single 0.5 thumper carb | 22 | Flat-6 3.6 boxer |
+| 9 | V-twin 1.6 45° CV carb | 21 | I5 2.5 EFI |
+| 10 | Single 0.5 thumper, flat-slide carb | 22 | Flat-6 3.6 boxer |
 | 11 | I4 1.6 ITB race | 23 | **Rotary 13B bridge port (brap idle)** |
 |  |  | 24 | **I4 1.9 turbo diesel (VGT, EGR, glow plugs)** |
 |  |  | 25 | **250 two-stroke single (reed valve, expansion chamber)** |
@@ -115,6 +115,7 @@ enginesim.exe --preset 23 --section 11   # start with the bridge-port rotary, in
 |  |  | 33 | **I6 3.0 sequential twin turbo (2JZ-GTE-style)** |
 |  |  | 34 | **I6 2.6 parallel twin turbo, ITB (RB26DETT-style)** |
 |  |  | 35 | **V6 3.0 twin turbo, one per bank (VG30DETT-style)** |
+|  |  | 36 | **I4 1.6 twin Weber DCOE side-draft carbs (Lotus Twin Cam-style)** |
 
 ## Building from source
 
@@ -149,7 +150,7 @@ warning lamps) and a 12-section navigation in the style of ECU software:
    stroke, headers glowing with the exhaust temperature, the turbo spinning with its shaft speed, afterfire flames
    at the tail pipe. Drag to orbit, right-drag to pan, wheel to zoom; "Flat view" keeps the older 2.5D cutaways
 2. **ECU Setup** — loop rate, trigger wheel and cam sensor, injection timing, coil type and dwell, cold start, simulation pause / reset
-3. **Fuel Tuning** — VE (speed density / alpha-N), lambda, enrichments, corrections, injectors, closed loop, flex fuel, fuel system (fuel type, tank, refuel, empty tank), base map
+3. **Fuel Tuning** — VE (speed density / alpha-N), lambda, enrichments, corrections (IAT, charge temperature estimate, fuel temperature), injectors (dead time over voltage and fuel pressure, short pulse adder, injection timing table), closed loop, flex fuel, fuel system (fuel type, tank, refuel, empty tank), base map
 4. **Ignition Tuning** — ignition map, corrections, knock control, per-cylinder trims
 5. **Boost Control** — turbo / supercharger hardware (generic or compressor / turbine maps), ECU boost control, anti-lag, nitrous
 6. **Engine Control** — idle control, drive-by-wire pedal map, soft / hard rev limiter, cam control (VTEC / VTC), launch / shift, traction control, torque limit and rev limit / spark trim by gear
@@ -172,8 +173,34 @@ warning lamps) and a 12-section navigation in the style of ECU software:
 - **Valvetrain**: valves and diameters, cam duration, lift, centerline / LSA, cam advance (VVT), lash, with a
   valve lift / overlap graph; **VTEC-style two-stage cams** (high-cam profile, ECU switch-over by rpm / load /
   coolant with hysteresis) and a **VTC-style intake cam phaser** (advance map over rpm × MAP).
-- **Fuel & intake**: EFI (port / throttle body, injector size and dead time) or a carburettor (barrels, venturi,
-  jets, idle screw, accelerator pump, choke); throttle body or ITBs, plenum, runners, air filter.
+- **Fuel & intake**: EFI (port / throttle body, injector size and dead time) or a carburettor; throttle body or
+  ITBs, plenum, runners, air filter.
+- **Carburettors** built from their circuits (Heywood ch. 7): the venturi signal lifts the fuel over the float level
+  (the main jet starts late and leans at low flow), the main-well air bleed / air corrector flattens what the
+  expanding throat gas would richen; idle port and progression slot fed by the manifold vacuum, fading as the main
+  nozzle takes over; power valve (Holley-rated in inHg), accelerator pump (a second one on a double pumper). Seven
+  types: fixed venturi, progressive 2-barrel (secondary from 2/3 travel), 4-barrel with vacuum secondaries (diaphragm
+  on the venturi signal - Holley's spring chart) or mechanical secondaries (they kill the primary signal at low rpm:
+  bog), twin-choke side-draft (one choke per cylinder), constant velocity / SU (a piston holds the depression over a
+  needle-metered jet constant; its damper holds it on a snap opening) and the motorcycle slide (pilot, cutaway,
+  needle, main jet each over their part of the travel - Mikuni). Fixed jets run richer in thin air (altitude, heat);
+  carburettor icing in cold humid air at part throttle (carb heat clears it); hot soak percolation floods a hot
+  restart; fuel sloshing off the jets under hard acceleration.
+- **Crankcase ventilation and EVAP**: gas leaks past the rings (blow-by, more with worn or broken rings) into a
+  crankcase at the oil temperature; a PCV valve meters it into the manifold (little at idle vacuum, most at light load,
+  shut under boost - then it leaves through the breather), or a breather / road draft tube. Faults: PCV valve stuck
+  open, a cracked PCV hose (unmetered air - a MAF engine's fuel trim goes positive), a blocked breather. Fuel gets into
+  the oil on a cold engine and comes back through the PCV when the oil is hot (a rich mixture the closed loop takes
+  out). The tank's vapour (as it warms - Reddy, SAE 892089 - and when refuelling - AP-42) loads a charcoal canister; the
+  ECU's purge valve (duty table, closed loop only, ramped, backed off near the trim limit) draws it into the manifold
+  and learns its vapour concentration. The intake air
+  picks up heat from the runner and port walls on its way in (a lot at idle, little at full load - pipe-flow heat
+  transfer); the fuel in the rail or float bowl warms with the engine (a returnless rail more) and warm fuel meters
+  less mass; port injectors have a non-linear short-pulse range (the needle turns back before full lift) and a dead
+  time that grows with the pressure across them.
+- **Standalone-ECU fuel model** (as Link / Haltech): charge temperature estimate (IAT / ECT blend by air flow) or
+  IAT + a fixed offset, fuel temperature correction, dead time over battery voltage and fuel pressure, short pulse
+  adder, injection timing table over rpm x MAP marking the start, centre or end of the pulse.
 - **Exhaust**: log manifold / N-into-1 / tri-Y headers, per-cylinder primary lengths ("boxer rumble"),
   collector, true dual / H / X / Y crossover, cat, resonator (inline chamber or a Helmholtz side branch tuned
   against the cruise drone), muffler type (chambered with optional extended inlet / outlet tubes), tailpipe. The
@@ -189,7 +216,7 @@ warning lamps) and a 12-section navigation in the style of ECU software:
   (misfire, pre-ignition, fouling), oil and water pumps. Optional **mechanical failure** when parts are
   overloaded, the engine knocks hard or valves hit pistons.
 - **Separate ECU + virtual sensors**: TPS, pedal, MAP, MAF, IAT, ECT, narrowband O2, wideband, CKP, CMP, knock,
-  EGT, oil pressure / temperature, fuel pressure, speed, gear, battery — with lag, noise, ADC, faults and
+  EGT, oil pressure / temperature, fuel pressure, fuel temperature, speed, gear, battery — with lag, noise, ADC, faults and
   out-of-range fallbacks (MAP failure → alpha-N limp, CMP lost → batch fire, CKP lost → engine stops).
 - **Ambient**: temperature and altitude (barometric pressure from the standard atmosphere; the ECU reads it).
 - **Thermal, fuel supply, electrics**: coolant / oil / intake temperatures, thermostat, radiator and fan;
@@ -310,6 +337,9 @@ build/Release/engine_file_test.exe  # engine files: every preset round trips, pa
 build/Release/fuel_test.exe          # fuels: properties, knock by octane, E85 / methanol with and without flex fuel, refuel, cold start
 build/Release/fuel_drain_test.exe    # running out of fuel: EFI, carburettor and diesel stall on an empty tank and restart after refuelling
 build/Release/vibration_test.exe     # engine vibration: a V-twin shakes, a V12 / straight six stays smooth, an I4's secondary grows with revs
+build/Release/fuel_model_test.exe    # fuel model: charge heating + the ECU's estimate, hot day, big injectors' short pulses, injection timing by pulse end
+build/Release/carb_test.exe          # carburettors: float head / air bleed / altitude, power valve, staging (progressive, vacuum, mechanical), CV, slide circuits, icing, percolation, slosh
+build/Release/evap_pcv_test.exe      # blow-by vs DieselNet's yardstick, ring wear, PCV / breather / boost, cracked PCV hose (MAF vs speed density), purge + vapour learning, refuelling vapour, fuel in the oil
 ```
 
 ```bash
@@ -422,6 +452,8 @@ python tools/analyze_wav.py brap.wav 0 8 900       # level + spectral peaks (eng
 - [x] Package 4 — diesel (compression ignition, direct injection, VGT + EGR, smoke limit, glow plugs, diesel clatter)
 - [x] Package 5 — two-stroke engines (crankcase scavenging through a reed valve, piston-controlled ports, measured-cylinder scavenging, 1D gas-dynamic expansion chamber, four-stroking)
 - [x] Package 5 follow-up — 1D intake tract, power valve, piston-port / disc-valve inlets, premix oil, squish, measured pipe dimensions, twin / triple / EFI presets
+- [x] Package E1 — carburettor types (fixed venturi, progressive, vacuum / mechanical secondaries, side-draft, CV, slide) and their circuits, icing, percolation
+- [x] Package S7 — blow-by past the rings, crankcase ventilation (PCV valve, breather, road draft tube) with faults, fuel in the oil, EVAP canister and ECU purge control with vapour learning
 
 ## Acknowledgements
 

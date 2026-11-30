@@ -1,5 +1,7 @@
 #include "sim/EngineParams.h"
 #include "sim/Fuel.h"
+#include "sim/Carburetor.h"
+#include "sim/Breathing.h"
 #include "core/MathUtil.h"
 #include <cstdio>
 
@@ -77,6 +79,8 @@ static EngineParams base() {
     p.injectionAngle = 330; p.idleTargetRpm = 850;
     p.carbBarrels = 2; p.venturi_mm = 32; p.mainJet = 1.0f; p.idleMixture = 1.0f;
     p.idleScrew = 3.0f; p.accelPump = 1.0f; p.choke = 0;
+    p.carbType = 0; p.floatLevel_mm = 10; p.airBleed = 1; p.powerValve_kPa = 22; p.powerEnrich = 0.15f; p.secondaryOpen = 0.6f;
+    p.cvDepression_kPa = 1.5f; p.cvDamper_s = 0.15f; p.needle = 1; p.slideCutaway = 2.5f; p.carbHeat = 0;
     p.fuelType = 2; p.flexSensor = 1;   // premium RON 95 (kFuelPremium95), flex fuel sensor fitted
     p.dieselInjRate = 40; p.dieselMaxFuel = 40; p.soiBase = 4; p.soiAdvance = 8; p.glowPlugs = 0;   // (diesel presets only)
     p.egrValveDia_mm = 0; p.vgt = 0; p.vgtMinArea = 0.3f;
@@ -92,7 +96,11 @@ static EngineParams base() {
     p.exhaustSplit = 0; p.exhaustValveMode = 0; p.exhaustValveRpm = 3500; p.wgScreamer = 0;
     p.turboCount = 1; p.twinMode = 0; p.seqRpm = 4500;
 
-    p.throttle = 0; p.ignition = 0; p.starter = 0; p.ambientTemp_C = 25;
+    p.throttle = 0; p.ignition = 0; p.starter = 0; p.ambientTemp_C = 25; p.humidity_pct = 50;
+    // crankcase ventilation / EVAP (S7): new rings, no faults; the PCV and canister by kind (breathingDefaults);
+    // bench: clean oil, canister 30 % loaded (chosen: a car that has stood a day or two)
+    p.ringWear = 0; p.pcvType = 1; p.pcvFault = 0; p.canister_L = 0; p.evapFault = 0;
+    p.oilFuelRequest = 0; p.oilFuel_pct = 0; p.canisterRequest = 0; p.canisterLoad_pct = 30;
     p.listener = ListenerPos::Tailpipe; p.volume = 1.0f; p.oversample = 2;
     p.dynoMode = DynoMode::Off; p.dynoHoldRpm = 3000;
     p.sweepStartRpm = 1500; p.sweepEndRpm = 7000; p.sweepRate = 600;
@@ -328,6 +336,7 @@ static const char* kNames[] = {
     "I6 3.0 sequential twin turbo (2JZ-GTE-style)",
     "I6 2.6 parallel twin turbo ITB (RB26DETT-style)",
     "V6 3.0 twin turbo, one per bank (VG30DETT-style)",
+    "I4 1.6 twin Weber DCOE side-draft carbs (Lotus Twin Cam-style)",
 };
 
 int presetCount() { return (int)(sizeof(kNames) / sizeof(kNames[0])); }
@@ -391,6 +400,9 @@ EngineParams makePreset(int idx) {
         p.intakeDuration = 270; p.exhaustDuration = 280; p.intakeLift_mm = 11.8f; p.exhaustLift_mm = 12.0f;
         p.intakeCenterline = 108; p.exhaustCenterline = 116;
         p.fuelSystem = FuelSystem::Carburetor; p.carbBarrels = 4; p.venturi_mm = 32; p.throttleBore_mm = 43;
+        // a Holley-style four-barrel: vacuum secondaries on a light spring (in the 6200 rpm engine's range: they start
+        // at ~2000 rpm at full throttle), 6.5 inHg power valve
+        applyCarbType(p, (int)CarbType::VacuumSec4); p.secondaryOpen = 0.6f;
         p.idleScrew = 4.0f; p.baseAdvance = 14; p.mechAdvance = 20; p.mechAdvanceRpm = 3000;
         p.header = HeaderType::Collector; for (int i = 0; i < 8; ++i) p.primaryLen_mm[i] = 800;
         p.primaryDia_mm = 44; p.collectorDia_mm = 76; p.pipeDia_mm = 63; p.crossover = Crossover::HPipe;
@@ -448,6 +460,7 @@ EngineParams makePreset(int idx) {
         p.intakeValveDia_mm = 49; p.exhaustValveDia_mm = 41; p.intakeDuration = 250; p.exhaustDuration = 255;
         p.intakeLift_mm = 12; p.exhaustLift_mm = 12;
         p.fuelSystem = FuelSystem::Carburetor; p.carbBarrels = 1; p.venturi_mm = 40; p.throttleBore_mm = 44;
+        applyCarbType(p, (int)CarbType::CV); p.accelPump = 1.0f;   // a 40 mm CV carburettor - with an accelerator pump
         p.idleScrew = 4.0f; p.header = HeaderType::Collector; p.primaryLen_mm[0] = 700; p.primaryLen_mm[1] = 500;
         p.primaryDia_mm = 45; p.collectorDia_mm = 50; p.pipeDia_mm = 50; p.midpipeLen_mm = 400;
         p.cat = 0; p.resonator = 0; p.muffler = Muffler::StraightThrough; p.tailpipeLen_mm = 300;
@@ -461,6 +474,7 @@ EngineParams makePreset(int idx) {
         p.fuelSystem = FuelSystem::Carburetor; p.carbBarrels = 1; p.venturi_mm = 36; p.throttleBore_mm = 38;
         // accelerator pump 1.3 (was 1.8: a full stroke sprayed ~3x a WOT charge of fuel - lambda ~0.5, rich misfire and a
         // stall at the tip-in once the physics got more exact)
+        applyCarbType(p, (int)CarbType::Slide);   // a flat-slide racing carburettor with an accelerator pump (FCR-like)
         p.idleScrew = 4.0f; p.accelPump = 1.3f; p.primaryLen_mm[0] = 900; p.primaryDia_mm = 42; p.collectorDia_mm = 45; p.pipeDia_mm = 45;
         p.midpipeLen_mm = 200; p.cat = 0; p.resonator = 0; p.muffler = Muffler::StraightThrough; p.tailpipeLen_mm = 250;
         p.revLimit = 7500; p.flywheel = 0.055f; p.plenum_L = 0.4f; p.runnerLen_mm = 150; p.runnerDia_mm = 36;
@@ -527,7 +541,9 @@ EngineParams makePreset(int idx) {
         p.header = HeaderType::TriY; p.primaryDia_mm = 38; p.collectorDia_mm = 50; p.pipeDia_mm = 50;
         p.revLimit = 6800; p.flywheel = 0.12f;
         applyInductionDefaults(p, Induction::Turbo);
-        p.compression = 9.3f; p.compFlow_gs = 270; p.turbineAR = 0.34f; p.turboInertia = 0.07f; p.wastegateBar = 1.1f; p.boostRetard = 5;
+        p.compression = 9.3f; p.compFlow_gs = 270; p.turbineAR = 0.34f; p.turboInertia = 0.07f; p.wastegateBar = 1.1f; p.boostRetard = 9;
+        // boost retard: the knock-limited advance at 1.1 bar with a ~60 C charge on RON 95 (1 deg / psi ~ 14 deg / bar is the
+        // tuners' rule of thumb; 9 measured as the borderline less a margin on this engine - chosen)
         p.injector_ccmin = 550; p.revLimit = 6800; p.mechAdvance = 11; p.muffler = Muffler::Chambered;
         p.sweepStartRpm = 1500; p.sweepEndRpm = 6700;
         break;
@@ -552,6 +568,7 @@ EngineParams makePreset(int idx) {
         p.compression = 9.0f; p.injector_ccmin = 950; p.cat = 0; p.resonator = 0; p.muffler = Muffler::StraightThrough;
         p.pipeDia_mm = 76; p.revLimit = 8000; p.sweepEndRpm = 7800;
         p.idleTargetRpm = 1100;   // big injectors + low compression: a little more idle margin
+        p.boostRetard = 13;   // knock-limited at 0.75 bar with the warm charge (borderline less a margin - chosen)
         break;
     case 33: // Toyota 2JZ-GTE (Supra MkIV, 1993-2002): 86 x 86 mm, 2997 cc, 8.5:1, DOHC 24 valves, a sequential pair of
              // Hitachi CT12B (export) with intake / exhaust / bypass control valves (Supra 1997 repair manual); 280 PS at
@@ -598,13 +615,31 @@ EngineParams makePreset(int idx) {
         for (int i = 0; i < kMaxCyl; ++i) p.primaryLen_mm[i] = 300;
         p.sweepStartRpm = 1500; p.sweepEndRpm = 6900;
         break;
+    case 36: // Lotus-Ford Twin Cam (Lotus Elan / Cortina, 1962-75): 82.55 x 72.75 mm, 1558 cc, 9.5:1, DOHC eight valves,
+             // two twin-choke side-draft Weber 40 DCOE - one choke per cylinder; 105-126 bhp at 5500-6500 rpm. Chokes
+             // (venturis) 32 mm, valves, cams and rods chosen. Trumpets in a cold-air box
+        p = makePreset(11);
+        p.bore_mm = 82.55f; p.stroke_mm = 72.75f; p.rod_mm = 122; p.compression = 9.5f;
+        p.intakeValves = 1; p.exhaustValves = 1; p.intakeValveDia_mm = 39; p.exhaustValveDia_mm = 33;
+        p.intakeDuration = 262; p.exhaustDuration = 262; p.intakeLift_mm = 9.0f; p.exhaustLift_mm = 9.0f;
+        p.intakeCenterline = 106; p.exhaustCenterline = 108;
+        p.fuelSystem = FuelSystem::Carburetor; applyCarbType(p, (int)CarbType::SideDraft);
+        p.venturi_mm = 32; p.throttleBore_mm = 40; p.runnerLen_mm = 220; p.runnerDia_mm = 40; p.airFilter = 0.3f;
+        p.idleScrew = 3.0f;
+        p.revLimit = 7000; p.idleTargetRpm = 950; p.mechAdvance = 22; p.mechAdvanceRpm = 4500; p.flywheel = 0.10f;
+        p.muffler = Muffler::Chambered; p.cat = 0; p.resonator = 0;
+        p.sweepStartRpm = 1500; p.sweepEndRpm = 6900;
+        break;
     case 19: // big single I6
         p = makePreset(2);
         applyInductionDefaults(p, Induction::Turbo);
         p.compFlow_gs = 650; p.turbineAR = 1.1f; p.turboInertia = 0.45f; p.wastegateBar = 1.9f; p.compression = 8.8f;
-        p.injector_ccmin = 1100; p.antiLag = 1; p.mechAdvance = 9; p.boostRetard = 5; p.cat = 0; p.resonator = 0; p.muffler = Muffler::None;
+        p.injector_ccmin = 1100; p.antiLag = 1; p.mechAdvance = 9; p.boostRetard = 8; p.cat = 0; p.resonator = 0; p.muffler = Muffler::None;
         p.pipeDia_mm = 90; p.collectorDia_mm = 76; p.revLimit = 7800; p.intakeDuration = 264; p.exhaustDuration = 264;
         p.sweepStartRpm = 2500; p.sweepEndRpm = 7600; p.idleTargetRpm = 1100;   // big cam: lumpy, high idle
+        // 1.9 bar on 8.8:1 is a race-fuel engine: on RON 95 the knock limit sits near TDC at full boost; with RON 104 the
+        // boost retard above (8 deg / bar) is the borderline less a margin - chosen
+        p.fuelType = kFuelRace;
         break;
     case 21: // I5 2.5: 144 deg firing interval, 1-2-4-5-3, the classic warble
         p.cylinders = 5; p.layout = Layout::Inline; applyLayoutDefaults(p);
@@ -678,6 +713,7 @@ EngineParams makePreset(int idx) {
         p.cylinders = 1; p.layout = Layout::Inline; applyLayoutDefaults(p);
         p.bore_mm = 66.4f; p.stroke_mm = 72; p.rod_mm = 130; p.compression = 16.0f;
         p.fuelSystem = FuelSystem::Carburetor; p.carbBarrels = 1; p.venturi_mm = 36; p.throttleBore_mm = 38;
+        applyCarbType(p, (int)CarbType::Slide);   // a round-slide motorcycle carburettor
         p.idleScrew = 1.0f; p.accelPump = 1.0f; p.idleTargetRpm = 1600;
         p.plenum_L = 0.2f; p.runnerLen_mm = 120; p.runnerDia_mm = 38; p.airFilter = 0.3f;
         // ignition: 14 deg at idle rising to 22 deg by 6000 rpm - best torque on the rig with Blair's burn (12 deg
@@ -821,6 +857,7 @@ EngineParams makePreset(int idx) {
         p = makePreset(3);
         applyInductionDefaults(p, Induction::Supercharger, Supercharger::Centrifugal);
         p.compFlow_gs = 380; p.scRatio = 12.5f; p.compression = 9.5f; p.injector_ccmin = 550; p.mechAdvance = 11;
+        p.boostRetard = 11;   // knock-limited at 0.9 bar with the warm charge (borderline less a margin - chosen)
         p.revLimit = 7000; p.muffler = Muffler::StraightThrough; p.sweepEndRpm = 6900;
         break;
     }
@@ -848,6 +885,7 @@ EngineParams makePreset(int idx) {
             {33, CamLayout::DOHC, CamDrive::Belt, Cooling::Liquid},   // 2JZ-GTE: a toothed belt to both cams
             {34, CamLayout::DOHC, CamDrive::Belt, Cooling::Liquid},   // RB26DETT
             {35, CamLayout::DOHC, CamDrive::Belt, Cooling::Liquid},   // VG30DETT
+            {36, CamLayout::DOHC, CamDrive::Chain, Cooling::Liquid},  // Lotus-Ford Twin Cam
         };
         for (const Build& b : kBuild)
             if (b.preset == idx) { p.camLayout = b.cam; p.camDrive = b.drive; p.cooling = b.cool; }
@@ -878,6 +916,7 @@ EngineParams makePreset(int idx) {
         for (const Retune& r : kRetune)
             if (r.preset == idx) { p.idleTargetRpm += r.idleAdd; p.baseAdvance -= r.retard; p.mechAdvance += r.retard; }
     }
+    breathingDefaults(p);
     generateCalibration(p);
     if (idx == 0) {   // free-revving, small ports: the revs and the manifold react fast - less acceleration fuel,
                       // a little more idle valve damping
@@ -900,6 +939,7 @@ static const signed char kPresetGroup[] = {
     2, 0, 1, 3, 4, 5, 4, 4, 4, 4,   // 20-29: centrifugal V6, I5, flat-6, bridge port, TDI, 2T single, diesels 26-29
     5, 5, 5,                        // 30-32: two-strokes
     2, 2, 2,                        // 33-35: twin turbos (2JZ, RB26, VG30)
+    0,                              // 36: I4 twin side-draft carbs
 };
 static_assert(sizeof(kPresetGroup) == sizeof(kNames) / sizeof(kNames[0]), "every preset needs a group");
 int presetGroupCount() { return (int)(sizeof(kGroupNames) / sizeof(kGroupNames[0])); }
@@ -1064,6 +1104,10 @@ static EngineParams buildPetrol(const EngineRecipe& r, int chr) {
                               // its size ((4 / n)^0.8, chosen: the 0.5 L thumper's 36 mm)
         p.fuelSystem = FuelSystem::Carburetor;
         p.carbBarrels = n >= 6 ? 4 : n >= 2 ? 2 : 1;
+        // the type as such engines had them: a four-barrel with vacuum secondaries on the big ones, a progressive
+        // two-barrel on the small multis, a motorcycle slide carburettor on a single
+        applyCarbType(p, (int)(n >= 6 ? CarbType::VacuumSec4 : n >= 2 ? CarbType::Progressive2 : CarbType::Slide));
+        p.secondaryOpen = n >= 6 ? 0.6f : p.secondaryOpen;
         const double area = 0.091 * std::pow(std::max(1.0, 4.0 / n), 0.8) * D * p.revLimit;
         p.venturi_mm = clampv((float)std::round(std::sqrt(4.0 * area / (kPi * p.carbBarrels))), 18.0f, 46.0f);
         p.throttleBore_mm = (float)std::round(p.venturi_mm * 1.35);
@@ -1155,6 +1199,7 @@ static EngineParams buildTwoStroke(const EngineRecipe& r, int chr) {
     p.tsReedArea_cm2 = (float)std::round(0.48 * std::pow(cc, 2.0 / 3.0));   // (RD350 14 at 173 cc, CR250 20 at 250)
     p.compression = trappedToGeometricCr(p, kCr[chr]);
     p.venturi_mm = clampv((float)std::round(2.1 * std::sqrt(cc)), 16.0f, 44.0f);   // (RD350 26 at 173 cc)
+    if (r.fuel != 1) applyCarbType(p, (int)CarbType::Slide);
     p.throttleBore_mm = p.venturi_mm; p.runnerDia_mm = p.venturi_mm + 4.0f;
     static const float kIdle[3] = {1250, 1400, 1600}, kScrew[3] = {1.0f, 1.4f, 1.8f};
     p.idleTargetRpm = kIdle[chr];
@@ -1224,6 +1269,7 @@ EngineParams buildEngine(const EngineRecipe& in) {
     applyVehicleDefaults(p);
     applyComponentDefaults(p);
     p.n2oShotHp = (float)(std::round(std::max(50.0, 30.0 * equivalentDisplacementL(p)) / 25.0) * 25.0);
+    breathingDefaults(p);
     generateCalibration(p);
     if (r.name[0]) std::snprintf(p.name, sizeof(p.name), "%s", r.name);
     else recipeAutoName(r, p.name, (int)sizeof(p.name));

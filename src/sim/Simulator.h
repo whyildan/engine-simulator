@@ -46,6 +46,20 @@ struct Telemetry {
     bool fan = false;
     // ECU
     float ecuTrim = 1, ecuWarmup = 0, ecuDeadMs = 0, ecuFlowComp = 1, ecuMap = 101;
+    // fuel model / injector data (S1 / S2): the ECU's charge temperature, its bias and air flow, the fuel temperature
+    // correction, the short pulse adder, the injection angle; the actual air temperature at the ports
+    float ecuChargeC = 40, ecuChargeBias = 0, ecuAirGs = 0, ecuFuelTempPct = 0, ecuShortPulseMs = 0, ecuEffMs = 0, ecuInjAngle = 0;
+    float portAirC = 40, fuelTempC = 25;
+    // carburettor (E1): nozzle depression, secondaries / piston (slide), power valve, ice, circuit shares, venturi air
+    float carbSignalKPa = 0, carbSecondary = 0, carbPiston = 0, carbPowerValve = 0, carbIce = 0;
+    float carbIdleShare = 0, carbMainShare = 0, carbVenturiC = 25, carbSurfaceC = 25, carbPercGs = 0;
+    // crankcase ventilation / EVAP (S7): blow-by, crankcase pressure (gauge), PCV / breather (+ out) / cracked-hose
+    // flows, the oil's fuel and what evaporates from it, vapour into the intake from the crankcase; canister load,
+    // purge valve duty (actual), purge air and its vapour; the ECU's purge estimate / learned vapour per gram of air
+    float blowbyLpm = 0, blowbyGs = 0, crankcaseKPa = 0, pcvGs = 0, breatherGs = 0, pcvLeakGs = 0;
+    float oilFuelPct = 0, oilFuelGs = 0, ccFuelGs = 0;
+    float canisterG = 0, canisterPct = 0, purgeDuty = 0, purgeGs = 0, purgeHcGs = 0, tankC = 25, evapLossG = 0;
+    float ecuPurgeDuty = 0, ecuPurgeAirGs = 0, ecuPurgeConc = 0, ecuPurgeFuelGs = 0, ecuPurgeRamp = 0;
     bool closedLoop = false, syncLost = false, batchFire = false;
     // sensors: truth (diagnostics only), what the ECU reads, pin voltage, status
     float snsTruth[kSensorCount] = {}, snsValue[kSensorCount] = {}, snsVolts[kSensorCount] = {};

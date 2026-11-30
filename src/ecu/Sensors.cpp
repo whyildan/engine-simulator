@@ -30,6 +30,7 @@ const SensorDef kDefs[kSensorCount] = {
     {"EMAP exhaust pressure", "kPa",  10,   710,   0.5,    15,   101, true,  "backpressure, drive pressure ratio (EMAP / MAP) protection"},
     {"EGT after turbine",     "C",     0,  1250,   2,     400,     0, true,  "monitoring (turbine heat drop)"},
     {"Rail pressure",         "bar",   0,  2500,   2,       5,   300, true,  "common rail: injector energizing times, rail pressure control"},
+    {"Fuel temperature",      "C",   -40,   150,   0.1,  3000,    30, true,  "fuel density: injector / jet mass flow correction"},
 };
 
 double toVolts(const SensorDef& d, double x) { return 0.5 + 4.0 * (x - d.lo) / (d.hi - d.lo); }

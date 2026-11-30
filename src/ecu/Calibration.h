@@ -34,6 +34,12 @@ const char* triggerNames();     // ImGui combo list
 // fuel each), batch (all injectors together twice per cycle at one crank angle)
 enum InjMode : int { kInjSequential, kInjSemiSequential, kInjBatch, kInjModeCount };
 const char* injModeNames();
+// which part of the pulse the injection timing table places at its angle
+enum InjTimingRef : int { kInjRefStart, kInjRefCentre, kInjRefEnd, kInjRefCount };
+const char* injTimingRefNames();
+// charge temperature in the fuel equation: IAT + a fixed offset, or estimated (IAT / ECT blend by air flow)
+enum ChargeTempMode : int { kChargeFixed, kChargeEstimate, kChargeModeCount };
+const char* chargeTempModeNames();
 
 // engine protection (Phase 3): one rule per monitored condition
 enum ProtId : int { kProtOverRev, kProtOverboost, kProtCoolant, kProtOilTemp, kProtOilPress, kProtFuelPress, kProtLean,
@@ -76,6 +82,18 @@ struct Calibration {
     float cylSpark[kCalMaxCyl];  // per-cylinder spark trim deg
     int32_t autoTune;    // learn the active VE table from the wideband
     int32_t closedLoop;  // short-term fuel trim on the wideband at part load
+
+    // ---- fuel model and injector characterisation (S1 / S2, as standalone ECUs - Link G4X, Haltech - have them).
+    //      The charge temperature goes into the air density of the fuel equation: the IAT plus a fixed offset, or the
+    //      IAT / ECT blend by air flow (the air picks up heat from the runner and port walls - most at low flow)
+    int32_t chargeTempMode;   // ChargeTempMode
+    float chargeTempOffset;   // K added to the IAT (fixed-offset mode)
+    Curve1D chargeBias;       // % of the way from IAT to ECT, over engine air flow g/s (estimate mode)
+    Curve1D fuelTempFuel;     // fuel correction % over fuel temperature C (warm fuel is less dense)
+    Curve1D deadPress;        // dead time added (ms) over the pressure across the injector, bar
+    Curve1D shortPulse;       // short pulse adder ms over the effective pulse (ms) - the injector's non-linear range
+    Table2D injTiming;        // injection angle deg (0..cycle from firing TDC) over rpm x MAP
+    int32_t injTimingRef;     // InjTimingRef: the angle marks the start, the centre or the end of the pulse
 
     // ---- cam control (changes the air the engine breathes, so it sits before the trim / control settings
     //      that the base map cache ignores)
@@ -230,13 +248,28 @@ struct Calibration {
     float postMaxRpm;       // used up to here (and above the idle)
     float egrMinEct;        // C
     float egrMinLambda;     // EGR is held back below this lambda (fresh air per stroke over the fuel)
+
+    // ---- EVAP canister purge (S7): the purge valve's duty over rpm x MAP, only in closed loop on a warm engine. The
+    //      duty ramps up slowly (the canister's vapour is fuel the injectors were not told about) and backs off while
+    //      the short-term trim is near its limit; the ECU learns how much vapour the purge air carries and takes that
+    //      fuel off the injectors (OEM practice - purge flow / vapour concentration adaptation), holding the long-term
+    //      trim while it purges
+    Table2D purgeMap;       // duty % over rpm x MAP
+    float purgeMinEct;      // C
+    float purgeDelay;       // s of closed loop before purging starts
+    float purgeRamp;        // % of the table duty added per s
+    float purgeTrimLimit;   // |STFT| % above which the duty is pulled back
+    int32_t purgeLearn;     // learn the vapour concentration and correct the fuel for it
+    float purgeFlowGs;      // the valve's flow at full duty with a choked (deep) manifold vacuum, g/s
 };
 
 // table identities (UI / files)
-enum CalTableId : int { kCalVeMap, kCalVeTps, kCalLambda, kCalIgnition, kCalLtft, kCalBoostTarget, kCalVtc, kCalDieselFuel, kCalSoi, kCalEgr, kCalRail, kCalTableCount };
+enum CalTableId : int { kCalVeMap, kCalVeTps, kCalLambda, kCalIgnition, kCalLtft, kCalBoostTarget, kCalVtc, kCalDieselFuel, kCalSoi, kCalEgr, kCalRail,
+                        kCalInjTiming, kCalPurge, kCalTableCount };
 enum CalCurveId : int { kCalCrankAfr, kCalWarmup, kCalAccel, kCalIatFuel, kCalIatSpark, kCalEctSpark, kCalDeadTime,
                         kCalIdleTarget, kCalDbwMap, kCalBoostGear, kCalTcSlip, kCalDwell, kCalTqGear, kCalGearRev,
-                        kCalGearSpark, kCalFlexFuel, kCalFlexSpark, kCalFlexCold, kCalFlexKnock, kCalGlowPreheat, kCalCurveCount };
+                        kCalGearSpark, kCalFlexFuel, kCalFlexSpark, kCalFlexCold, kCalFlexKnock, kCalGlowPreheat,
+                        kCalChargeBias, kCalFuelTemp, kCalDeadPress, kCalShortPulse, kCalCurveCount };
 // what the launch / shift limiters are doing (telemetry)
 enum LaunchState : int { kLaunchOff, kLaunch2Step, kLaunch3Step, kLaunchFlatShift, kLaunchShiftCut, kLaunchRollingAls, kLaunchStateCount };
 const char* launchStateName(int s);

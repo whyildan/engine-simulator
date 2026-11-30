@@ -49,6 +49,8 @@ struct ActuatorCommands {
     double railBar = 0;           // common rail: rail pressure target, bar
     bool glow = false;            // glow plugs powered
     double egr = 0;               // EGR valve opening 0..1
+    // S7
+    double purgeDuty = 0;         // EVAP canister purge valve duty 0..1
 };
 
 class Ecu {
@@ -92,6 +94,15 @@ public:
     void torqueStep(double dt, const SensorReadings& s, double rpm, double tpsPct, bool dbw, bool running);      // kPa used for the fuel load (sensor or alpha-N fallback)
     double veUsed = 0, loadX = 0, loadY = 0, tpsUsed = 0;   // operating point on the maps
     double airPerCyl = 0;        // g per cylinder event the ECU calculated
+    // fuel model (S1): the charge temperature the fuel equation uses (K), the air flow it estimates it from (g/s),
+    // the bias applied (% of the way from IAT to ECT) and the fuel temperature correction (%)
+    double chargeTempK = 313.0, airFlowGs = 0, chargeBiasPct = 0, fuelTempPct = 0;
+    // injector characterisation (S2): the short pulse adder applied to the last pulse (ms)
+    double shortPulseMs = 0, effMs = 0;   // (effMs: the flowing time the last pulse asked for)
+    // injection timing (S2): the table's angle now (deg from firing TDC) and where in the pulse it sits (0 start,
+    // 0.5 centre, 1 end); the engine places each port's pulse with the width it last had
+    double injAngle = 0, injRefFrac = 0;
+    double lastPulseS(int port) const { return port >= 0 && port < (int)lastPw_.size() ? lastPw_[port] : 0.0; }
     bool closedLoop = false, tuning = false;
     // Phase 3 telemetry
     double stft = 0, ltftNow = 0;            // fuel trims %
@@ -111,6 +122,10 @@ public:
     double launchLimitRpm = 0;               // rpm the active launch / shift limiter holds (0 = none)
     double tcSlip = 0, tcTarget = 0, tcReduction = 0, tcRetard = 0, tcCut = 0;   // %, %, 0..1, deg, 0..1
     bool n2oLeanLock = false;
+    // EVAP purge (S7): the share of the table duty the ramp has reached, the purge air the ECU thinks flows (g/s), the
+    // vapour per gram of that air it has learned, and the fuel it takes off the injectors for it (g/s)
+    double purgeRampF = 0, purgeAirEst = 0, purgeConc = 0, purgeFuelEst = 0;
+    bool purging = false;
     // a latched engine shutdown clears once the engine has stood still; this clears it at once
     void clearProtection();
 
@@ -122,12 +137,16 @@ private:
     void boostStep(double dt, const SensorReadings& s, double rpm, double tpsPct);
     void autoTuneStep(double dt, const SensorReadings& s);
     void motorsportStep(double dt, const SensorReadings& s, double rpm, double tpsPct, bool running);
+    void purgeStep(double dt, const SensorReadings& s, double rpm);
+    double purgeClT_ = 0;         // s in closed loop (purge waits for purgeDelay)
     EngineParams p_{};
     Calibration cal_{}, lastIn_{};
     double vdCyl_ = 5e-4, revsPerEvent_ = 2.0;
     int ports_ = 4;
-    std::vector<double> filmEst_, evapAcc_, lastInjT_, lastAir_, lastAfr_;
+    std::vector<double> filmEst_, evapAcc_, lastInjT_, lastAir_, lastAfr_, lastPw_;
     double airEstimate(const SensorReadings& s, double rpm, double tpsPct);
+    double chargeTemp(const SensorReadings& s);              // K (S1)
+    double fuelToPulse(double fuel, const SensorReadings& s, bool telemetry);   // s, with the injector data (S2)
     double time_ = 0, tauFilm_ = 0.07;
     // idle control
     double iacI_ = 0.35, dash_ = 0, sinceRelease_ = 10, prevRpm_ = 0, rpmRate_ = 0, afterStart_ = 0;

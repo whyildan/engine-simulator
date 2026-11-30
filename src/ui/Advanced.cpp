@@ -359,6 +359,23 @@ void App::ecuConfigUi() {
              "Semi-sequential: each injector at its own angle every revolution, half the fuel each time.\n"
              "Batch: all injectors together every revolution at one crank angle - some ports get their fuel\n"
              "while their intake valve is open, others wait a whole cycle on the port wall.");
+        ImGui::Combo("Timing table marks", &c.injTimingRef, injTimingRefNames());
+        Help("What the angle in the injection timing table (Fuel Tuning) places: the start, the centre or the end of\n"
+             "each pulse. End of pulse keeps the fuel arriving at the same point before the intake valve opens as the\n"
+             "pulse grows with load (what most standalone ECUs use); start of pulse lets a long pulse run on into the\n"
+             "open valve.");
+    }
+    if (p_.fuelSystem == FuelSystem::EFI) {
+        ImGui::SeparatorText("Fuel model");
+        ImGui::Combo("Charge temperature", &c.chargeTempMode, chargeTempModeNames());
+        Help("The air temperature in the fuel equation (air density). The intake air picks up heat from the runner and\n"
+             "port walls on its way in - a lot when it moves slowly (idle, hot engine), little at full load.\n"
+             "Fixed offset: IAT + a constant. Estimated: IAT plus a share of (ECT - IAT) from the 'Charge temp: ECT\n"
+             "bias' curve over air flow (Fuel Tuning) - as Link / Haltech / Adaptronic ECUs do.\n"
+             "Changing it changes the air the VE map stands for: re-check the VE map afterwards.");
+        if (c.chargeTempMode == kChargeFixed) ImGui::SliderFloat("Charge temp offset", &c.chargeTempOffset, 0, 40, "%.1f K");
+        ImGui::Text("Charge temp now %.0f C  (bias %.0f %% at %.1f g/s)", tel_.ecuChargeC, tel_.ecuChargeBias, tel_.ecuAirGs);
+        ImGui::TextDisabled("actual air at the ports %.0f C", tel_.portAirC);
     }
     ImGui::SeparatorText("Ignition");
     {

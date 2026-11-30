@@ -69,6 +69,7 @@ private:
     void sectionIgnitionTuning();
     // Phase 3 (Control.cpp)
     void tabFuelTrims();
+    void tabPurge();         // Fuel Tuning > EVAP purge (S7)
     void tabKnock();
     void tabBoostControl();
     // Phase 5: motorsport

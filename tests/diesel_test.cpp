@@ -285,13 +285,15 @@ int main() {
             CHECK(std::fabs(lam - p.cal.smokeLambda) < 0.04, "%.0f rpm: within 0.04 of the smoke lambda (%.3f)", rpm, lam);
         }
     }
-    // D7: a diesel needs its compression - too low a ratio does not light (the charge stays under the cold limit)
+    // D7: a diesel needs its compression - too low a ratio does not light (the charge stays under the cold limit). (CR 10:
+    // since S1 a warm engine's runners and ports heat the cranking charge towards the coolant temperature - a hot restart
+    // lights down to about CR 11 in the model; it was CR 12 when the charge entered at plenum + 15 K)
     {
-        std::printf("[D7 compression] warm start at CR 12 and CR 16\n");
+        std::printf("[D7 compression] warm start at CR 10 and CR 16\n");
         auto runs = [&](float cr) { EngineParams q = p; q.compression = cr; Simulator sim(q); start(sim, q); run(sim, 3.0); return tel(sim).rpm; };
-        const double lo = runs(12.0f), hi = runs(16.0f);
-        std::printf("  CR 12: %.0f rpm, CR 16: %.0f rpm\n", lo, hi);
-        CHECK(lo < 100.0, "CR 12 does not run");
+        const double lo = runs(10.0f), hi = runs(16.0f);
+        std::printf("  CR 10: %.0f rpm, CR 16: %.0f rpm\n", lo, hi);
+        CHECK(lo < 100.0, "CR 10 does not run");
         CHECK(hi > 600.0, "CR 16 runs");
     }
     // D2: common rail injector maths and the EA189-style preset

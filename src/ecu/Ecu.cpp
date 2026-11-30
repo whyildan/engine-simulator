@@ -1,5 +1,6 @@
 #include "ecu/Ecu.h"
 #include "sim/Injector.h"
+#include "sim/Breathing.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
@@ -16,6 +17,8 @@ void Ecu::init(const EngineParams& p, double vdCyl, int ports, double revsPerEve
     filmEst_.assign(ports, 0.0);
     evapAcc_.assign(ports, 0.0);
     lastInjT_.assign(ports, -1.0); lastAir_.assign(ports, 0.0); lastAfr_.assign(ports, 14.7);   // (AFR of the fuel; only a starting value)
+    lastPw_.assign(ports, 0.0);
+    airFlowGs = 0; chargeTempK = 273.15 + p.ambientTemp_C + 15.0;
     asyncFuel.assign(ports, 0.0);
     iacI_ = 0.35; driveFf_ = 0; rpmIdle_ = 0; cmd = ActuatorCommands();
 }
@@ -309,7 +312,19 @@ void Ecu::fuelTrimStep(double dt, const SensorReadings& s, double rpm, bool runn
     }
     if (!closedLoop) stft *= std::exp(-dt / 0.5);
     stft = clampv(stft, -(double)cal_.stftLimit, (double)cal_.stftLimit);
-    if (closedLoop && ltftOn && !cal_.ltft.locked && sinceTransient_ > cal_.clDelay) {
+    // EVAP purge (S7): the vapour concentration learned from what the trim keeps correcting while purging - handed
+    // over from the STFT like the LTFT is (the fuel it takes off the injectors replaces the trim's share)
+    if (closedLoop && purging && cal_.purgeLearn && purgeAirEst > 0.02 && sinceMisfire_ > 0.5) {
+        const double fuelGs = std::max(0.05, airFlowGs / std::max(5.0, targetAfr > 0 ? targetAfr : stoichEcu));
+        const double rate = clampv(1.0 * dt, 0.0, 1.0);   // per s of the trim moved (chosen)
+        const double dConc = -stft * 0.01 * fuelGs / purgeAirEst * rate;
+        const double before = purgeConc;
+        purgeConc = clampv(purgeConc + dConc, 0.0, 2.0);
+        stft += (purgeConc - before) * purgeAirEst / fuelGs * 100.0;
+    }
+    purgeFuelEst = purging ? purgeConc * purgeAirEst : 0.0;
+    // (the long-term trim does not learn while purging: the vapour would be learned as an injector / air error)
+    if (closedLoop && ltftOn && !cal_.ltft.locked && sinceTransient_ > cal_.clDelay && !purging) {
         const double move = stft * clampv(cal_.ltftRate * dt, 0.0, 1.0);
         Table2D& t = cal_.ltft;
         const CellWeights w = tableWeights(t, rpm, mapUsed);
@@ -332,6 +347,25 @@ void Ecu::fuelTrimStep(double dt, const SensorReadings& s, double rpm, bool runn
     }
     if (cal_.autoTune) stft = 0;
     trim = (1.0 + stft * 0.01) * (1.0 + ltftNow * 0.01);
+}
+
+// EVAP purge (S7): the valve opens only in closed loop (the lambda control has to see the vapour) on a warm engine,
+// after purgeDelay s of it and with manifold vacuum; its duty climbs at purgeRamp % of the table per second and is
+// pulled back fast while the short-term trim is near its limit (US 5351193 / US 5682862: duty learned against the
+// fuel control authority, lower duty for richer vapour). The ECU's estimate of the purge air: its valve flow figure x
+// the valve's duty / pressure-ratio shape.
+void Ecu::purgeStep(double dt, const SensorReadings& s, double rpm) {
+    const bool fitted = p_.fuelSystem == FuelSystem::EFI && hasEvap(p_);
+    purgeClT_ = closedLoop ? purgeClT_ + dt : 0.0;
+    const bool enable = fitted && closedLoop && purgeClT_ >= cal_.purgeDelay && s.value[kSnsECT] >= cal_.purgeMinEct &&
+                        mapUsed < baro() - 5.0;
+    if (!enable) purgeRampF = std::max(0.0, purgeRampF - dt / 0.1);
+    else if (std::fabs(stft) > cal_.purgeTrimLimit) purgeRampF = std::max(0.0, purgeRampF - 0.5 * dt);
+    else purgeRampF = std::min(1.0, purgeRampF + std::max(0.0f, cal_.purgeRamp) * 0.01 * dt);
+    const double duty = fitted ? clampv(tableLookup(cal_.purgeMap, rpm, mapUsed) * 0.01 * purgeRampF, 0.0, 1.0) : 0.0;
+    cmd.purgeDuty = duty;
+    purging = duty > kPurgeDeadDuty;
+    purgeAirEst = purging ? std::max(0.0f, cal_.purgeFlowGs) * purgeFlowShape(duty, mapUsed / std::max(1.0, baro())) : 0.0;
 }
 
 double Ecu::coldFactor(const SensorReadings& s) const { return 1.0 - smoothstep(15.0, 75.0, s.value[kSnsECT]); }
@@ -359,6 +393,16 @@ void Ecu::update(double dt, const SensorReadings& s, bool starter) {
     // ---- MAP: sensor, or an alpha-N estimate from the throttle when it is implausible
     if (!s.fallback[kSnsMAP]) mapUsed = s.value[kSnsMAP];
     else mapUsed = baro() * clampv(0.25 + 0.95 * std::pow(tpsPct * 0.01, 0.6), 0.2, 1.0);
+
+    // ---- the ECU's own air flow (g/s, from what it last calculated per event) for the charge temperature estimate,
+    //      and the injection angle for this operating point (S1 / S2)
+    {
+        const double events = ports_ * std::max(0.0, rpm) / (60.0 * revsPerEvent_);
+        const double gs = rpm > 50.0 ? airPerCyl * events : 0.0;
+        airFlowGs += (gs - airFlowGs) * std::min(1.0, dt / 0.2);
+        injAngle = tableLookup(cal_.injTiming, rpm, mapUsed);
+        injRefFrac = 0.5 * clampv((int)cal_.injTimingRef, 0, kInjRefCount - 1);
+    }
 
     // ---- transients: throttle opening rate (acceleration enrichment), MAP rate (auto-tune steadiness)
     tpsRate_ += ((tpsPct - prevTps_) / std::max(1e-4, dt) - tpsRate_) * (1.0 - std::exp(-dt / 0.03));
@@ -650,7 +694,9 @@ void Ecu::update(double dt, const SensorReadings& s, bool starter) {
         }
     }
 
-    // ---- closed-loop fuel trims (short-term on the wideband, long-term learned per load cell)
+    // ---- EVAP canister purge (S7), then the closed-loop fuel trims (short-term on the wideband, long-term learned
+    //      per load cell)
+    purgeStep(dt, s, rpm);
     fuelTrimStep(dt, s, rpm, running);
 
     // ---- asynchronous tip-in fuel: a port that was fuelled for a lower load and has not inducted yet
@@ -719,9 +765,40 @@ void Ecu::autoTuneStep(double dt, const SensorReadings& s) {
     if (tuning) ++learnSeq;
 }
 
+// the charge temperature for the fuel equation (S1): IAT + a fixed offset, or the IAT / ECT blend by the air flow the
+// ECU itself calculated (the air picks up heat from the runner and port walls on its way - most when it moves slowly)
+double Ecu::chargeTemp(const SensorReadings& s) {
+    const double iat = s.value[kSnsIAT], ect = s.value[kSnsECT];
+    if (cal_.chargeTempMode == kChargeEstimate) {
+        chargeBiasPct = clampv(curveLookup(cal_.chargeBias, airFlowGs), 0.0, 100.0);
+        chargeTempK = iat + 273.15 + chargeBiasPct * 0.01 * (ect - iat);
+    } else {
+        chargeBiasPct = 0;
+        chargeTempK = iat + 273.15 + cal_.chargeTempOffset;
+    }
+    return chargeTempK;
+}
+
+// fuel mass -> pulse width with the ECU's injector data (S2): flow at the pressure across the injector, the dead
+// time over battery voltage plus its pressure term, and the short pulse adder over the effective (flowing) time
+double Ecu::fuelToPulse(double fuel, const SensorReadings& s, bool telemetry) {
+    if (fuel <= 0) return 0;
+    const double rated = std::max(10.0, (double)cal_.injFlow) * densityEcu * 1e-3 / 60.0;   // kg/s at 3 bar (volume x density)
+    const double mapGauge = (mapUsed - baro()) / 100.0;
+    double rail = s.fallback[kSnsFuelP] ? p_.comp.fuelPressure_bar + (p_.comp.fuelRegulator == FuelRegulator::MapReferenced ? mapGauge : 0.0)
+                                        : s.value[kSnsFuelP];
+    const double dP = std::max(0.3, rail - mapGauge);
+    const double fc = std::sqrt(dP / 3.0);
+    const double eff = fuel / (rated * fc);
+    const double dead = curveLookup(cal_.deadTime, s.value[kSnsBattery]) + curveLookup(cal_.deadPress, dP);
+    const double adder = curveLookup(cal_.shortPulse, eff * 1e3);
+    if (telemetry) { flowComp = fc; deadComp_ms = dead; shortPulseMs = adder; effMs = eff * 1e3; }
+    return std::max(0.0, eff + (dead + adder) * 1e-3);
+}
+
 double Ecu::airEstimate(const SensorReadings& s, double rpm, double tpsPct) {
     const double mapPa = mapUsed * 1000.0;
-    const double airT = s.value[kSnsIAT] + 273.15 + 15.0;
+    const double airT = chargeTemp(s);
     const double airSD = (veOverride > 0 ? veOverride : tableLookup(cal_.veMap, rpm, mapUsed)) * 0.01 * mapPa * vdCyl_ / (kRgas * airT);
     const double airAN = tableLookup(cal_.veTps, rpm, tpsPct) * 0.01 * baro() * 1000.0 * vdCyl_ / (kRgas * airT);
     const LoadMode mode = s.fallback[kSnsMAP] && cal_.loadMode != LoadMode::Maf ? LoadMode::AlphaN : cal_.loadMode;
@@ -739,13 +816,8 @@ double Ecu::airEstimate(const SensorReadings& s, double rpm, double tpsPct) {
 }
 
 double Ecu::pulseFor(double fuel, const SensorReadings& s) {
-    if (fuel <= 0) return 0;
-    const double rated = std::max(10.0, (double)cal_.injFlow) * densityEcu * 1e-3 / 60.0;
-    const double mapGauge = (mapUsed - baro()) / 100.0;
-    double rail = s.fallback[kSnsFuelP] ? p_.comp.fuelPressure_bar + (p_.comp.fuelRegulator == FuelRegulator::MapReferenced ? mapGauge : 0.0)
-                                        : s.value[kSnsFuelP];
-    double fc = std::sqrt(std::max(0.3, rail - mapGauge) / 3.0);
-    return fuel / (rated * fc) + curveLookup(cal_.deadTime, s.value[kSnsBattery]) * 1e-3;
+    // (asynchronous tip-in fuel: the same temperature correction as a timed pulse)
+    return fuelToPulse(fuel * (1.0 + curveLookup(cal_.fuelTempFuel, s.value[kSnsFuelT]) * 0.01), s, false);
 }
 
 double Ecu::injectionPulse(int port, const SensorReadings& s, double share) {
@@ -772,7 +844,7 @@ double Ecu::injectionPulse(int port, const SensorReadings& s, double share) {
     if (wasCut_) { wasCut_ = false; sinceCut_ = 0; dfcoArmed_ = false; }
     fuelling_ = true;
     // ---- air per cylinder event from the load model
-    const double airT = s.value[kSnsIAT] + 273.15 + 15.0;                // port air a bit warmer than the inlet
+    const double airT = chargeTemp(s);                                    // the air at the port (S1)
     const double airSD = (veOverride > 0 ? veOverride : tableLookup(cal_.veMap, rpm, mapUsed)) * 0.01 * mapPa * vdCyl_ / (kRgas * airT);
     const double airAN = tableLookup(cal_.veTps, rpm, tpsPct) * 0.01 * baro() * 1000.0 * vdCyl_ / (kRgas * airT);
     double air;
@@ -810,6 +882,11 @@ double Ecu::injectionPulse(int port, const SensorReadings& s, double share) {
     targetAfr = afr;
     lastAfr_[port] = afr;
     double fuel = air / std::max(5.0, afr);
+    // EVAP purge (S7): the vapour the ECU expects the purge air to bring takes its share off the injectors
+    if (purgeFuelEst > 0 && rpm > 300) {
+        const double eventsPerS = ports_ * rpm / (60.0 * revsPerEvent_);
+        fuel = std::max(0.3 * fuel, fuel - purgeFuelEst * 1e-3 / eventsPerS);
+    }
     // dry nitrous kit: the ECU adds the fuel for the N2O it believes is flowing (its own calibration value)
     if (p_.nitrous && !p_.n2oWet && cmd.n2oDuty > 0 && rpm > 300) {
         const double eventsPerS = ports_ * rpm / (60.0 * revsPerEvent_);
@@ -834,20 +911,18 @@ double Ecu::injectionPulse(int port, const SensorReadings& s, double share) {
         fuel = cmdFuel;
     } else evapAcc_[port] = 0;
     fuel *= trim;   // short-term (closed loop) x long-term trim
+    // warm fuel is less dense: an injector passes less mass in the same time (S1)
+    fuelTempPct = curveLookup(cal_.fuelTempFuel, s.value[kSnsFuelT]);
+    fuel *= 1.0 + fuelTempPct * 0.01;
     fuel *= share;
     // ---- fuel mass -> pulse width with the ECU's injector data
     const double cyc = rpm > 30 ? 60.0 * revsPerEvent_ / rpm : 1.0;
-    const double rated = std::max(10.0, (double)cal_.injFlow) * densityEcu * 1e-3 / 60.0;   // kg/s at 3 bar (volume x density)
-    const double mapGauge = (mapUsed - baro()) / 100.0;
-    double rail = s.fallback[kSnsFuelP] ? p_.comp.fuelPressure_bar + (p_.comp.fuelRegulator == FuelRegulator::MapReferenced ? mapGauge : 0.0)
-                                        : s.value[kSnsFuelP];
-    double dP = std::max(0.3, rail - mapGauge);
-    flowComp = std::sqrt(dP / 3.0);
-    deadComp_ms = curveLookup(cal_.deadTime, s.value[kSnsBattery]);
-    double pw = fuel / (rated * flowComp) + deadComp_ms * 1e-3;
+    double pw = fuelToPulse(fuel, s, true);
     if (fuel <= 0) pw = 0;
     injDuty = std::min(1.5, pw / cyc / std::max(1e-3, share));
-    return std::min(pw, cyc);
+    pw = std::min(pw, cyc);
+    lastPw_[port] = pw;
+    return pw;
 }
 
 } // namespace es

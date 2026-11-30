@@ -1,5 +1,6 @@
 // Engine model parts: intake, exhaust headers (glowing with the exhaust temperature), turbo / supercharger /
 // intercooler, the two-stroke's ports / transfers / crankcase / reed / expansion chamber, and the rotary engine.
+#include "sim/Carburetor.h"
 #include "ui/EngineModelParts.h"
 #include "sim/Exhaust.h"
 #include "core/MathUtil.h"
@@ -295,10 +296,30 @@ V3 buildIntake(Scene& sc, const EngineParams& p, EngineBits& eb, V3& inletDir) {
         // individual throttle bodies: each runner ends in a velocity stack
         const Cached& stack = meshOf(key("stack", {rr}), [&] { return mesh::lathe({{rr * 0.92f, 0}, {rr, 0}, {rr * 1.05f, 0.9f * rr}, {rr * 1.55f, 1.7f * rr}, {rr * 1.45f, 1.75f * rr},
                                                                                    {rr * 0.95f, 0.95f * rr}, {rr * 0.92f, 0}}, 28); });
+        // one carburettor per cylinder (side-draft chokes, slide / CV carbs): a body with its float bowl hanging under
+        // it between the runner and the stack - a slide carb's tower / a CV's dome on top
+        const bool carbs = p.fuelSystem == FuelSystem::Carburetor;
         for (const PortOut& q : eb.in) {
             const std::vector<V3> path = spline({q.p, q.p + q.d * (0.35f * B), q.p + q.d * (0.80f * B) + v3(0, 0.15f * B, 0)}, 8);
             sc.put(tubeOf("runner", path, rr), M4{}, kAlu);
-            sc.put(stack, alongY(path.back(), path.back() - path[path.size() - 2]), kAlu);
+            const V3 dir = norm(path.back() - path[path.size() - 2]);
+            V3 end = path.back();
+            if (carbs) {
+                const float bl = 1.6f * rr;   // body length along the flow
+                const Cached& body = meshOf(key("carbbody", {rr}), [&] { return mesh::box(1.25f * rr, 0.5f * bl, 1.25f * rr); });
+                const Cached& bowl = meshOf(key("carbbowl", {rr}), [&] { return mesh::box(0.8f * rr, 0.35f * bl, 0.8f * rr); });
+                const V3 mid = end + dir * (0.5f * bl);
+                sc.put(body, alongY(mid, dir), kAlu);
+                sc.put(bowl, alongY(mid + v3(0, -1.55f * rr, 0), dir), kAlu);
+                if (p.carbType == (int)CarbType::Slide || p.carbType == (int)CarbType::CV) {
+                    const Cached& top = meshOf(key(p.carbType == (int)CarbType::CV ? "carbdome" : "carbtower", {rr}), [&] {
+                        return p.carbType == (int)CarbType::CV ? mesh::lathe({{0, 0}, {1.0f * rr, 0}, {0.95f * rr, 0.55f * rr}, {0.6f * rr, 0.95f * rr}, {0, 1.05f * rr}}, 28)
+                                                                : mesh::lathe({{0, 0}, {0.75f * rr, 0}, {0.75f * rr, 1.3f * rr}, {0.5f * rr, 1.45f * rr}, {0, 1.45f * rr}}, 24); });
+                    sc.put(top, translate(mid + v3(0, 1.1f * rr, 0)), kAlu);
+                }
+                end = end + dir * bl;
+            }
+            sc.put(stack, alongY(end, dir), kAlu);
         }
         inletDir = v3(0, 0, -1);
         return C;
@@ -316,10 +337,22 @@ V3 buildIntake(Scene& sc, const EngineParams& p, EngineBits& eb, V3& inletDir) {
     const float rt = clampv(p.throttleBore_mm * 0.5f, 0.15f * B, 0.45f * B);
     const V3 tb0 = v3(C.x, C.y, C.z - 0.5f * L), tb1 = tb0 + v3(0, 0, -0.55f * B);
     if (p.fuelSystem == FuelSystem::Carburetor) {
-        const Cached& carb = meshOf(key("carb", {B}), [&] { return mesh::box(0.32f * B, 0.22f * B, 0.30f * B); });
+        // a downdraft carburettor on the plenum - sized by its barrels (a four-barrel square, a two-barrel narrower);
+        // a CV carburettor's dome / a slide carburettor's tower on top instead of the air horn
+        const int nb = std::max(1, (int)p.carbBarrels);
+        const float wx = (nb >= 4 ? 0.36f : nb >= 2 ? 0.30f : 0.24f) * B, wz = (nb >= 3 ? 0.34f : 0.24f) * B;
+        const Cached& carb = meshOf(key("carb", {B, wx, wz}), [&] { return mesh::box(wx, 0.22f * B, wz); });
         sc.put(carb, translate(C + v3(0, hy + 0.22f * B, -0.15f * L)), kAlu);
-        const Cached& horn = meshOf(key("airhorn", {B}), [&] { return mesh::lathe({{0.20f * B, 0}, {0.23f * B, 0}, {0.30f * B, 0.25f * B}, {0.27f * B, 0.27f * B}, {0.20f * B, 0.05f * B}}, 28); });
-        sc.put(horn, translate(C + v3(0, hy + 0.44f * B, -0.15f * L)), kAlu);
+        if (p.carbType == (int)CarbType::CV || p.carbType == (int)CarbType::Slide) {
+            const bool cv = p.carbType == (int)CarbType::CV;
+            const Cached& top = meshOf(key(cv ? "carbdomeP" : "carbtowerP", {B}), [&] {
+                return cv ? mesh::lathe({{0, 0}, {0.22f * B, 0}, {0.21f * B, 0.12f * B}, {0.13f * B, 0.21f * B}, {0, 0.23f * B}}, 28)
+                          : mesh::lathe({{0, 0}, {0.15f * B, 0}, {0.15f * B, 0.26f * B}, {0.10f * B, 0.29f * B}, {0, 0.29f * B}}, 24); });
+            sc.put(top, translate(C + v3(0, hy + 0.44f * B, -0.15f * L)), kAlu);
+        } else {
+            const Cached& horn = meshOf(key("airhorn", {B, wx}), [&] { const float r = 0.62f * wx; return mesh::lathe({{r, 0}, {r * 1.15f, 0}, {r * 1.5f, 0.25f * B}, {r * 1.35f, 0.27f * B}, {r, 0.05f * B}}, 28); });
+            sc.put(horn, translate(C + v3(0, hy + 0.44f * B, -0.15f * L)), kAlu);
+        }
     }
     sc.put(tubeOf("throttle", {tb0, tb1}, rt), M4{}, kAlu);
     inletDir = v3(0, 0, -1);

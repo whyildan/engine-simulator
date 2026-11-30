@@ -338,7 +338,10 @@ void App::sectionEcuSetup() {
     if (p_.fuelSystem == FuelSystem::EFI) {
         int inj = (int)p_.injection;
         if (ImGui::Combo("Injector position", &inj, "Port injection\0Throttle-body injection\0")) p_.injection = (Injection)inj;
-        ImGui::SliderFloat("End of injection", &p_.injectionAngle, 0, (float)cycleDeg(p_), "%.0f deg");
+        if (ImGui::SliderFloat("Injection angle (whole table)", &p_.injectionAngle, 0, (float)cycleDeg(p_), "%.0f deg"))
+            for (int r = 0; r < kTabMax; ++r) for (int k = 0; k < kTabMax; ++k) p_.cal.injTiming.v[r][k] = p_.injectionAngle;
+        Help("Sets every cell of the injection timing table (Fuel Tuning > Injectors) to this angle from firing TDC;\n"
+             "shape it per rpm / load there.");
     } else {
         ImGui::TextDisabled("Carburettor: the ECU is the ignition module only (curve + limiter).");
     }

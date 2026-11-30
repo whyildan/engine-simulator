@@ -53,8 +53,9 @@ static void test(int id) {
     run(3.0);
     std::printf("    tank %.2f L  fuel supply %.2f  rail %.2f bar  stopped after %.1f s\n", t.tankLitres, t.fuelSupply, t.fuelBar, stopAt);
     CHECK(stopAt >= 0 && stopAt < 35.0, "runs out of fuel and stops (%.1f s)", stopAt);
-    // (a carburettor stalls lean with some fuel still in its bowl, below the main jet's working level)
-    const float dry = p.fuelSystem == FuelSystem::Carburetor ? 0.5f : 0.05f;
+    // (a carburettor stalls lean with some fuel still in its bowl, below the main jet's working level - its jets
+    //  passing about half their flow: the circuits' own mixture margin, E1)
+    const float dry = p.fuelSystem == FuelSystem::Carburetor ? 0.6f : 0.05f;
     CHECK(t.fuelSupply < dry, "no fuel reaches the engine (supply %.2f)", t.fuelSupply);
 
     // refuel; the ignition is still on (the lift pump / fuel pump fill the system), then start

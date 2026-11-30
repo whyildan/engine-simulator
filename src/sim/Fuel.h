@@ -124,11 +124,14 @@ constexpr double kPilotMainDelayDiv = 2.2;
 // cold start: a diesel lights unaided only when the compressed charge is hot enough, else it needs the hot spot of a
 // glow plug (Bosch glow plug brochure: at least 850 C needed at the plug for a reliable cold start; DI engines start
 // without glow plugs above about -5 C - Bosch patent US 7900599: above -10 C). Real engines lose compression
-// temperature at starter speed to ring blow-by and wall heat; this model has no blow-by and its cranking compression
-// stays hotter, so the limit is calibrated, not measured: set so the 1.9 TDI-style preset starts unaided down to
+// temperature at starter speed to ring blow-by and wall heat; this model had no blow-by when the limit was set (S7
+// added it: the leaking gas takes its share of the mass, the rest follows the same compression, so the temperature
+// barely moves) and its cranking compression stays hotter, so the limit is calibrated, not measured: set so the 1.9 TDI-style preset starts unaided down to
 // -7.5 C and not at -10 C (between the two Bosch figures; the charge temperature while the fuel lights includes the
-// spray's evaporation cooling) - below it the charge alone does not light.
-constexpr double kDieselColdIgnK = 815.0;
+// spray's evaporation cooling) - below it the charge alone does not light. (Recalibrated 815 -> 790 K with S1: the
+// intake charge used to enter 15 K above ambient even on a cold engine; it now takes the wall heat the runner and port
+// actually give it - none when the engine is as cold as the air.)
+constexpr double kDieselColdIgnK = 790.0;
 constexpr double kGlowIgnC = 850.0;
 
 // D8: the spray that reaches a hot glow plug lights there, in parallel with the bulk charge. Pastor, Bermudez,

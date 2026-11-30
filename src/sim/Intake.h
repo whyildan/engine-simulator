@@ -3,6 +3,7 @@
 #include "sim/EngineParams.h"
 #include "sim/Waveguide.h"
 #include "sim/Duct.h"
+#include "sim/Carburetor.h"
 #include <vector>
 
 namespace es {
@@ -12,7 +13,10 @@ namespace es {
 class IntakeSystem {
 public:
     void build(const EngineParams& p, double fs, double displacement_m3);
-    void apply(const EngineParams& p) { p_ = p; applyGeometry(); }
+    void apply(const EngineParams& p) {
+        if (p.carbType != p_.carbType || p.carbBarrels != p_.carbBarrels) carb_.reset(p, (int)inlets_.size());
+        p_ = p; applyGeometry();
+    }
 
     // per sim step, before cylinders: throttle airflow, carb fuel, film evaporation
     void stepAir(double dt, double pedal, double rpm, bool fuelEnabled);
@@ -32,9 +36,17 @@ public:
     // thermal state from the engine: inlet air temperature (K) and how cold the port walls are (0..1)
     void setInletTemp(double K) { inletT_ = K; }
     void setColdWalls(double cold) { cold_ = clampv(cold, 0.0, 1.0); }
+    // runner / port wall temperature (K): the head and the manifold run at about the coolant temperature
+    void setWallTemp(double K) { wallT_ = K; }
     // the fuel in the line: a carburettor meters it by volume through its jets, and alcohols evaporate off cold
     // walls far more slowly
     void setFuel(const FuelProps& f) { fuel_ = f; }
+    // what the fuel temperature does to a jet's / an injector's mass flow (sqrt of the relative density; 1 at 20 C)
+    void setFuelFlowScale(double s) { fuelFlowScale_ = s; }
+    // carburettor: float bowl temperature (C; hot soak percolation) and the vehicle's acceleration (m/s^2; fuel slosh)
+    void setBowlTemp(double c) { bowlC_ = c; }
+    void setAccel(double a) { accel_ = a; }
+    const CarbTelemetry& carbTel() const { return carb_.tel; }
 
     GasNode& port(int i) { return ports_[i]; }
     // two-stroke: the intake tract from the reed / inlet port to the air box is 1D gas dynamics (Duct.h), one per
@@ -43,12 +55,25 @@ public:
     Duct& duct(int i) { return ducts_[i]; }
     // nitrous: air-equivalent charge and fuel fed straight into a port, and the charge cooling it causes
     void addPortCharge(int i, double airKg, double fuelKg) { GasNode& g = ports_[i]; g.m += airKg + fuelKg; g.mf += fuelKg; }
-    void setPortCooling(double dK) { for (GasNode& g : ports_) g.T = ambT_ + 15.0 - clampv(dK, 0.0, 150.0); }
+    void setPortCooling(double dK) { portCool_ = clampv(dK, 0.0, 150.0); }
     GasNode& chargeNode() { return charge_; }        // compressor outlet / throttle inlet (boost)
     double throttlePosition() const { return throttlePos_; }
     int inletCount() const { return (int)inlets_.size(); }
     const GasNode& inlet(int i) const { return inlets_[i]; }
     GasNode& inletNode(int i) { return inlets_[i]; }   // (EGR enters the plenum)
+    // crankcase ventilation / canister purge (S7): gas into the manifold (shared over individual throttle bodies), or
+    // into the intake ahead of the throttle - with boost the charge pipe (it goes through the compressor), without it
+    // the manifold (it goes through the throttle)
+    void addManifoldGas(double kg, double fuelKg, double burnedKg) {
+        if (kg <= 0 || inlets_.empty()) return;
+        const double s = 1.0 / inlets_.size();
+        for (GasNode& g : inlets_) { g.m += kg * s; g.mf += fuelKg * s; g.mb += burnedKg * s; }
+    }
+    void addUpstreamGas(double kg, double fuelKg, double burnedKg) {
+        if (kg <= 0) return;
+        if (boosted_) { charge_.m += kg; charge_.mf += fuelKg; charge_.mb += burnedKg; }
+        else addManifoldGas(kg, fuelKg, burnedKg);
+    }
     // EGR: share of the gas entering the plenum that is recirculated exhaust, and its temperature (K)
     void setEgr(double share, double tK) { egrShare_ = std::max(0.0, std::min(1.0, share)); egrT_ = tK; }
 
@@ -61,6 +86,9 @@ public:
         for (double f : inletFlow_) { if (f > 0) fwd += f; else back -= f; }
     }
     double plenumTemp() const { double s = 0; for (const GasNode& g : inlets_) s += g.T; return inlets_.empty() ? inletT_ : s / (double)inlets_.size(); }
+    // the charge in the ports (mean, K): the plenum air plus what the runner / port walls gave it
+    double portTemp() const { double s = 0; for (const GasNode& g : ports_) s += g.T; return ports_.empty() ? inletT_ : s / (double)ports_.size(); }
+    double portHeatShare() const { return heatShare_; }   // share of (wall - plenum) the charge picks up (0..1)
     double fuelFlow() const { return fuelFlowAvg_; }
     double iacPct() const { return iac_ * 100.0; }
     double radiated() const { return radiated_; } // induction noise (Pa @1m)
@@ -96,12 +124,39 @@ private:
     double iac_ = 0.35;
     double sprayRate_ = 1e-3;          // kg/s an open injector delivers right now
     double carbSupply_ = 1.0;
+    Carburetor carb_;
+    double bowlC_ = 25, accel_ = 0, prevSec_ = 0;
     double inletT_ = 298, cold_ = 0;
+    double wallT_ = 350, portCool_ = 0, airAvg_ = 0, heatShare_ = 0, fuelFlowScale_ = 1.0;
     FuelProps fuel_;
     // wall film evaporation time: longer when cold, and much longer for alcohols when cold
     double filmSlow() const { return 1.0 + 1.5 * cold_ * (fuel_.coldVap / 0.25); }
     double radiated_ = 0, prevFlow_ = 0, radLp_ = 0;
     double filtA_ = 0.5;
 };
+
+// Charge heating in the runner and the port (S1): the share of the wall-to-air temperature difference a port's air
+// picks up on its way to the valve, at a total engine air flow (kg/s). Heat exchanger effectiveness 1 - exp(-NTU),
+// NTU = h A / (m cp); h from the Dittus-Boelter pipe correlation Nu = 0.023 Re^0.8 Pr^0.4 (Incropera & DeWitt,
+// Fundamentals of Heat and Mass Transfer, eq. 8.60), never below Nu = 12 (chosen: the pulsating intake flow keeps the
+// boundary layer from settling at idle). Wall area: the runner (length x bore) plus ~80 mm of port (chosen). Large at
+// low flow (the air lingers - "heat soak"), small at full load: the IAT / ECT blend standalone ECUs estimate (Link
+// "charge temperature estimate", Adaptronic "heat soak %": 0 % = IAT, 100 % = ECT).
+double chargeHeatShare(const EngineParams& p, double airKgs);
+
+// Port injector needle (S2), in the terms of SAE J1832 (opening / closing time, time offset, linear flow range):
+// after the electrical delay the needle lifts over kInjRampOpen; when the drive switches off it keeps its lift for
+// kInjCloseDelay (the magnetic field decays) and seats over kInjRampClose. A long pulse sprays pw - dead at full
+// flow (dead = the time offset of the linear range); a pulse too short for full lift ("ballistic") turns back part
+// way up and sprays less than that straight line says - below dead - 0.1 ms nothing at all. Ramps and delay chosen
+// (typical port injector: opening time ~1.5 ms, closing ~0.7 ms at 14 V / 3 bar). Returns the full-flow seconds.
+constexpr double kInjRampOpen = 0.5e-3, kInjRampClose = 0.3e-3, kInjCloseDelay = 0.4e-3;
+double injectorOpenTime(double pw, double dead);
+// the pulse (s) that sprays `open` full-flow seconds: the inverse of injectorOpenTime (ECU base map: the short pulse
+// adder a calibrator measures on the flow bench)
+double injectorPulseFor(double open, double dead);
+// dead time (time offset) against the pressure across the injector: the needle has to lift against it - ~0.03 ms per
+// bar about 3 bar (chosen, within published injector characterisation data)
+constexpr double kInjDeadPerBar = 0.03e-3;
 
 } // namespace es

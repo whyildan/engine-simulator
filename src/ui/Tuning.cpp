@@ -229,6 +229,20 @@ void App::sectionFuelTuning() {
         if (ImGui::BeginTabItem("Corrections")) {
             ImGui::SeparatorText("Intake air temperature fuel correction");
             curveEd_[kCalIatFuel].drawCurve("iatf", c.iatFuel, calCurveInfo(kCalIatFuel), tel_.snsValue[kSnsIAT], true, ref ? &ref->iatFuel : nullptr);
+            if (c.chargeTempMode == kChargeEstimate) {
+                ImGui::SeparatorText("Charge temperature: ECT bias over air flow");
+                curveEd_[kCalChargeBias].drawCurve("cbias", c.chargeBias, calCurveInfo(kCalChargeBias), tel_.ecuAirGs, tel_.running, ref ? &ref->chargeBias : nullptr);
+                Help("How far the air at the ports is from the IAT towards the coolant temperature: 0 % = IAT, 100 % = ECT.\n"
+                     "Slow air (idle) picks up a lot of heat from the runner and port walls, fast air (full load) little.\n"
+                     "The base map has this engine's own curve; with it the IAT fuel correction above stays at zero.");
+                ImGui::Text("ECU charge temp %.0f C   actual air at the ports %.0f C   (IAT %.0f C, ECT %.0f C)",
+                            tel_.ecuChargeC, tel_.portAirC, tel_.snsValue[kSnsIAT], tel_.snsValue[kSnsECT]);
+            } else ImGui::TextDisabled("Charge temperature: IAT + %.0f K (fixed offset - ECU Setup > Fuel model)", c.chargeTempOffset);
+            ImGui::SeparatorText("Fuel temperature correction");
+            curveEd_[kCalFuelTemp].drawCurve("fuelt", c.fuelTempFuel, calCurveInfo(kCalFuelTemp), tel_.snsValue[kSnsFuelT], true, ref ? &ref->fuelTempFuel : nullptr);
+            Help("Warm fuel is less dense: the injectors pass less mass in the same time (about the square root of the\n"
+                 "density). A returnless rail on a hot engine, or a hot restart, runs the fuel well above the tank.");
+            ImGui::Text("Fuel %.0f C -> %+.2f %% fuel", tel_.snsValue[kSnsFuelT], tel_.ecuFuelTempPct);
             ImGui::SeparatorText("Per-cylinder fuel trim");
             int n = isRotary(p_) ? p_.cylinders : p_.cylinders;
             ImGui::PushItemWidth(90);
@@ -256,9 +270,33 @@ void App::sectionFuelTuning() {
             curveEd_[kCalDeadTime].drawCurve("dead", c.deadTime, calCurveInfo(kCalDeadTime), tel_.snsValue[kSnsBattery], true, ref ? &ref->deadTime : nullptr);
             std::snprintf(b, sizeof(b), "%.2f ms at 14 V", p_.comp.injDeadTime_ms);
             label("Fitted injector dead time", b);
+            ImGui::SeparatorText("Dead time added over the pressure across the injector");
+            curveEd_[kCalDeadPress].drawCurve("deadp", c.deadPress, calCurveInfo(kCalDeadPress), tel_.snsValue[kSnsFuelP] - (tel_.ecuMap - 101.3f) / 100.0f, true, ref ? &ref->deadPress : nullptr);
+            Help("The needle lifts against the fuel pressure: more pressure across it, longer opening delay. Matters with\n"
+                 "a returnless (fixed) rail under boost or vacuum, and with a raised fuel pressure.");
+            ImGui::SeparatorText("Short pulse adder over the effective pulse");
+            curveEd_[kCalShortPulse].drawCurve("shortp", c.shortPulse, calCurveInfo(kCalShortPulse), tel_.ecuEffMs, tel_.running, ref ? &ref->shortPulse : nullptr);
+            Help("Below about half a millisecond of spraying time the needle never reaches full lift (it turns back part\n"
+                 "way up): the injector delivers less than its straight-line flow says. The adder lengthens those pulses.\n"
+                 "Large injectors at idle live here. The base map holds the fitted injector's flow-bench data.");
+            std::snprintf(b, sizeof(b), "%.3f ms effective, adder %+.3f ms, dead %.3f ms", tel_.ecuEffMs, tel_.ecuShortPulseMs, tel_.ecuDeadMs);
+            label("Last pulse", b);
+            if (p_.fuelSystem == FuelSystem::EFI && !isRotary(p_)) {
+                ImGui::SeparatorText("Injection timing: deg from firing TDC over rpm x MAP");
+                OpPoint io; io.valid = tel_.running; io.x = tel_.rpm; io.y = tel_.ecuMap;
+                tabEd_[kCalInjTiming].draw("injtiming", c.injTiming, calTableInfo(kCalInjTiming), io, nullptr, ref ? &ref->injTiming : nullptr, refName_.c_str());
+                std::snprintf(b, sizeof(b), "%.0f deg (%s) - intake valve opens at about 360 deg", tel_.ecuInjAngle,
+                              c.injTimingRef == kInjRefEnd ? "end of pulse" : c.injTimingRef == kInjRefCentre ? "centre of pulse" : "start of pulse");
+                label("Injection angle now", b);
+                Help("Angles from the firing TDC of each cylinder over the whole cycle: 360 is the TDC between exhaust and\n"
+                     "intake. Fuel sprayed before the intake valve opens sits on the hot valve and evaporates (smooth,\n"
+                     "clean); fuel sprayed into the open valve goes in as droplets. What the angle marks (start / centre /\n"
+                     "end of the pulse): ECU Setup > Injection.");
+            }
             ImGui::EndTabItem();
         }
         if (ImGui::BeginTabItem("Closed loop")) { tabFuelTrims(); ImGui::EndTabItem(); }
+        if (p_.fuelSystem == FuelSystem::EFI && hasEvap(p_) && ImGui::BeginTabItem("EVAP purge")) { tabPurge(); ImGui::EndTabItem(); }
         if (ImGui::BeginTabItem("Flex fuel")) {
             ImGui::PushItemWidth(-260);
             ImGui::TextDisabled("How the ECU adapts to the fuel: alcohol content -> stoich AFR, injector mass, spark, cold enrichment.");

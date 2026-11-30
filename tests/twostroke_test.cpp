@@ -345,9 +345,10 @@ int main() {
 
     // ---------------- light load: four-stroking (residual feedback misfires - SAE 830091), not at full load
     {
-        std::printf("[four-stroking] 3000 rpm: a crack of throttle (4.5 %%) vs full throttle\n");
-        const Rig light = rig(p, 3000, 0.045, 2.0, 2.0), full = rig(p, 3000, 1.0, 2.0, 2.0);
-        std::printf("  4.5 %% throttle: DR %.2f misfires %.0f %% of cycles (%.0f %% of them on residual) | full throttle: DR %.2f SE %.2f misfires %.0f %%\n",
+        std::printf("[four-stroking] 3000 rpm: a crack of throttle (2.5 %% slide) vs full throttle\n");
+        // (the preset's slide carburettor: at 2.5 % lift its open area - a circular segment - is the butterfly's at 4.5 %)
+        const Rig light = rig(p, 3000, 0.025, 2.0, 2.0), full = rig(p, 3000, 1.0, 2.0, 2.0);
+        std::printf("  2.5 %% slide: DR %.2f misfires %.0f %% of cycles (%.0f %% of them on residual) | full throttle: DR %.2f SE %.2f misfires %.0f %%\n",
                     light.dr, light.misShare * 100, light.dilShare * 100, full.dr, full.se, full.misShare * 100);
         CHECK(light.misShare > 0.2 && light.misShare < 0.8 && light.dilShare > 0.8,
               "light load: misfires on the residual and fires again on the fresh charge it leaves (four-stroking)");

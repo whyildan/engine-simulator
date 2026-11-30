@@ -2,6 +2,7 @@
 // ECU boost control and Engine Protection.
 #include "ui/App.h"
 #include "ui/Widgets.h"
+#include "sim/Breathing.h"
 #include "imgui.h"
 #include "implot.h"
 #include <algorithm>
@@ -62,6 +63,46 @@ void App::tabFuelTrims() {
     ImGui::SeparatorText("Long-term trim table (% over rpm x MAP)");
     OpPoint op; op.x = tel_.ecuLoadX; op.y = tel_.ecuLoadY; op.valid = tel_.running;
     tabEd_[kCalLtft].draw("ltft", c.ltft, calTableInfo(kCalLtft), op, &trailMap_, ref ? &ref->ltft : nullptr, refName_.c_str());
+}
+
+// ------------------------------------------------------------------ Fuel Tuning > EVAP purge (S7)
+void App::tabPurge() {
+    Calibration& c = p_.cal;
+    const Calibration* ref = hasRef_ ? &refCal_ : nullptr;
+    ImGui::PushItemWidth(-260);
+    ImGui::SeparatorText("Status");
+    char b[200];
+    std::snprintf(b, sizeof(b), "duty %.0f %% (ramp %.0f %% of the table)   valve doing %.0f %%", tel_.ecuPurgeDuty * 100.0f,
+                  tel_.ecuPurgeRamp * 100.0f, tel_.purgeDuty * 100.0f);
+    rowLabel("Purge", b);
+    std::snprintf(b, sizeof(b), "%.2f g/s air x %.2f g vapour / g = %.3f g/s taken off the injectors", tel_.ecuPurgeAirGs,
+                  tel_.ecuPurgeConc, tel_.ecuPurgeFuelGs);
+    rowLabel("ECU estimate", b);
+    std::snprintf(b, sizeof(b), "air %.2f g/s, vapour %.3f g/s   canister %.0f %%   STFT %+.1f %%", tel_.purgeGs, tel_.purgeHcGs,
+                  tel_.canisterPct, tel_.ecuStft);
+    rowLabel("Actual", b);
+    ImGui::SeparatorText("Conditions and ramp");
+    Help("The purge valve lets the manifold vacuum draw air through the charcoal canister: that air carries fuel\n"
+         "vapour the injectors were not told about. It only opens in closed loop on a warm engine (the lambda control\n"
+         "must see the vapour), after a delay, with vacuum. The duty climbs slowly and is pulled back while the\n"
+         "short-term trim is near its limit (OEM practice: purge duty learned against the fuel control authority).");
+    ImGui::SliderFloat("Min coolant temperature##purge", &c.purgeMinEct, 0, 100, "%.0f C");
+    ImGui::SliderFloat("Closed loop before purging", &c.purgeDelay, 0, 60, "%.0f s");
+    ImGui::SliderFloat("Ramp rate", &c.purgeRamp, 0.5f, 50, "%.1f %%/s", ImGuiSliderFlags_Logarithmic);
+    ImGui::SliderFloat("Back off above |STFT|", &c.purgeTrimLimit, 2, 40, "%.0f %%");
+    ImGui::SliderFloat("Valve flow (full duty, deep vacuum)", &c.purgeFlowGs, 0.05f, 3.0f, "%.2f g/s");
+    Help("What the ECU believes the purge valve flows: it estimates the purge air from this, the duty and the\n"
+         "manifold pressure (choked below ~half an atmosphere).");
+    bool learn = c.purgeLearn != 0;
+    if (ImGui::Checkbox("Learn the vapour concentration", &learn)) c.purgeLearn = learn;
+    Help("While purging, what the short-term trim keeps taking out is learned as grams of vapour per gram of purge air;\n"
+         "the ECU then takes that fuel off the injectors ahead of time and the trim returns towards 0. The long-term\n"
+         "trim does not learn while purging (the vapour would be learned as an injector / air error). Off: the STFT\n"
+         "alone carries the purge.");
+    ImGui::PopItemWidth();
+    ImGui::SeparatorText("Purge valve duty (% over rpm x MAP)");
+    OpPoint op; op.x = tel_.ecuLoadX; op.y = tel_.ecuLoadY; op.valid = tel_.running;
+    tabEd_[kCalPurge].draw("purge", c.purgeMap, calTableInfo(kCalPurge), op, nullptr, ref ? &ref->purgeMap : nullptr, refName_.c_str());
 }
 
 // ------------------------------------------------------------------ Ignition Tuning > Knock control
