@@ -261,15 +261,36 @@ struct Calibration {
     float purgeTrimLimit;   // |STFT| % above which the duty is pulled back
     int32_t purgeLearn;     // learn the vapour concentration and correct the fuel for it
     float purgeFlowGs;      // the valve's flow at full duty with a choked (deep) manifold vacuum, g/s
+
+    // ---- knock sensing as a standalone ECU does it (S3, sim/KnockSensor.h): the interface chip's band-pass frequency,
+    //      a gain per cylinder, the listening window after each cylinder's firing TDC (start / width over rpm); the
+    //      level each combustion gives is compared with a threshold over rpm per cylinder (knockThreshold multiplies
+    //      it), or with the background noise the ECU learns x a factor. Retard: a step plus a share of how far the
+    //      level went over. Knock learning keeps a retard per rpm x MAP cell. A sensor that gives less than
+    //      knockMinNoise above 2000 rpm is taken as failed (safety retard).
+    float knockFreqHz;
+    float knockGain[kCalMaxCyl];
+    Curve1D knockWinStart;  // deg after firing TDC, over rpm
+    Curve1D knockWinWidth;  // deg, over rpm
+    Table2D knockThr;       // knock level threshold over rpm x cylinder (1..n)
+    int32_t knockThrMode;   // 0 the threshold table, 1 learned background x knockNoiseFactor
+    float knockNoiseFactor;
+    float knockRetardProp;  // deg added per 100 % the level is above the threshold
+    int32_t knockLearn;     // learn a retard per rpm x MAP cell
+    float knockLearnRate;   // share of each event's retard moved into the cell
+    float knockLearnDecay;  // deg/s the learned retard of the cell in use gives back while it stays clean
+    Table2D knockLearned;   // learned retard deg over rpm x MAP
+    float knockMinNoise;    // level: a sensor quieter than this above 2000 rpm is taken as failed
 };
 
 // table identities (UI / files)
 enum CalTableId : int { kCalVeMap, kCalVeTps, kCalLambda, kCalIgnition, kCalLtft, kCalBoostTarget, kCalVtc, kCalDieselFuel, kCalSoi, kCalEgr, kCalRail,
-                        kCalInjTiming, kCalPurge, kCalTableCount };
+                        kCalInjTiming, kCalPurge, kCalKnockThr, kCalKnockLearn, kCalTableCount };
 enum CalCurveId : int { kCalCrankAfr, kCalWarmup, kCalAccel, kCalIatFuel, kCalIatSpark, kCalEctSpark, kCalDeadTime,
                         kCalIdleTarget, kCalDbwMap, kCalBoostGear, kCalTcSlip, kCalDwell, kCalTqGear, kCalGearRev,
                         kCalGearSpark, kCalFlexFuel, kCalFlexSpark, kCalFlexCold, kCalFlexKnock, kCalGlowPreheat,
-                        kCalChargeBias, kCalFuelTemp, kCalDeadPress, kCalShortPulse, kCalCurveCount };
+                        kCalChargeBias, kCalFuelTemp, kCalDeadPress, kCalShortPulse, kCalKnockWinStart, kCalKnockWinWidth,
+                        kCalCurveCount };
 // what the launch / shift limiters are doing (telemetry)
 enum LaunchState : int { kLaunchOff, kLaunch2Step, kLaunch3Step, kLaunchFlatShift, kLaunchShiftCut, kLaunchRollingAls, kLaunchStateCount };
 const char* launchStateName(int s);

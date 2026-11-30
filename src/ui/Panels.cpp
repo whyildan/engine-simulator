@@ -2155,6 +2155,13 @@ void App::panelComponents() {
         Meter("Plug tip temperature", tel_.plugTempC, 300, 1000, "%.0f C", tel_.plugTempC > 850 ? rgba(1, 0.3f, 0.2f) : tel_.plugTempC < 450 ? rgba(0.4f, 0.6f, 1) : rgba(0.9f, 0.7f, 0.3f));
         if (tel_.fouling > 0.01f) Meter("Plug fouling", tel_.fouling * 100, 0, 100, "%.0f %%", rgba(0.6f, 0.5f, 0.4f));
     }
+    if (!isDiesel(p_)) {
+        int ks = std::clamp((int)p_.knockSensors + 1, 0, 3);
+        if (ImGui::Combo("Knock sensors", &ks, "Auto (one per bank)\0None\0One\0Two\0")) p_.knockSensors = ks - 1;
+        Help("Piezo accelerometers on the block (Bosch KS4: 26 mV/g). One hears the cylinders near it best (3 dB less per\n"
+             "cylinder of distance - the ECU's per-cylinder gain makes up for it); a V or a boxer has one per bank, a long\n"
+             "inline one per half. None: the ECU sees no engine noise and runs its safety retard.");
+    }
 
     ImGui::SeparatorText("Pumps");
     SliderF("Oil pump capacity", &c.oilPumpCapacity, 0.4f, 2.0f, "%.2f x", "Pressure rises with rpm until the relief valve opens. A bigger pump costs drive power.");

@@ -10,6 +10,7 @@
 #include "sim/Fuel.h"
 #include "sim/FlowStats.h"
 #include "sim/Breathing.h"
+#include "sim/KnockSensor.h"
 #include "ecu/Sensors.h"
 #include "ecu/Ecu.h"
 #include "audio/Filters.h"
@@ -106,6 +107,8 @@ public:
     }
     // crankcase ventilation and evaporative emissions (S7): blow-by, the crankcase, the oil's fuel, PCV, canister purge
     Breathing breath;
+    // knock sensing (S3): the signal on the block and the ECU's knock interface chip
+    KnockSystem knock;
     double mafExtraKgs() const { return mafExtra_; }   // air through the breather the MAF has measured (kg/s)
     // fuel temperature at the injectors / float bowl (S1), C, and what it does to the metered mass: an orifice passes
     // m = Cd A sqrt(2 rho dp), so the mass follows the square root of the density (1 at the 20 C injector data)

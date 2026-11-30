@@ -249,6 +249,11 @@ const ScalarDef kScalars[] = {
     {"purge_min_ect", &Calibration::purgeMinEct, nullptr}, {"purge_delay", &Calibration::purgeDelay, nullptr},
     {"purge_ramp", &Calibration::purgeRamp, nullptr}, {"purge_trim_limit", &Calibration::purgeTrimLimit, nullptr},
     {"purge_learn", nullptr, &Calibration::purgeLearn}, {"purge_flow_gs", &Calibration::purgeFlowGs, nullptr},
+    // knock sensing (S3)
+    {"knock_freq_hz", &Calibration::knockFreqHz, nullptr}, {"knock_thr_mode", nullptr, &Calibration::knockThrMode},
+    {"knock_noise_factor", &Calibration::knockNoiseFactor, nullptr}, {"knock_retard_prop", &Calibration::knockRetardProp, nullptr},
+    {"knock_learn", nullptr, &Calibration::knockLearn}, {"knock_learn_rate", &Calibration::knockLearnRate, nullptr},
+    {"knock_learn_decay", &Calibration::knockLearnDecay, nullptr}, {"knock_min_noise", &Calibration::knockMinNoise, nullptr},
 };
 const char* kActKeys[kActCount] = {"warn", "retard", "boost_reduce", "throttle_limit", "fuel_limit", "limp", "shutdown"};
 const char* kLoadModeNames[] = {"speed_density", "alpha_n", "maf", "hybrid"};
@@ -294,6 +299,7 @@ std::string calibrationToJson(const Calibration& c, const CalMeta& m) {
     for (const ScalarDef& s : kScalars) o += "  \"" + std::string(s.key) + "\": " + num(s.f ? (double)(c.*(s.f)) : (double)(c.*(s.i))) + ",\n";
     o += "  \"cyl_fuel_trim\": " + arr(c.cylFuel, kCalMaxCyl) + ",\n";
     o += "  \"cyl_spark_trim\": " + arr(c.cylSpark, kCalMaxCyl) + ",\n";
+    o += "  \"knock_gain\": " + arr(c.knockGain, kCalMaxCyl) + ",\n";
     o += "  \"protection\": {\n";
     for (int i = 0; i < kProtCount; ++i) {
         const ProtRule& r = c.prot[i];
@@ -345,6 +351,7 @@ static void calibrationFromRoot(const JVal& root, Calibration& c, CalMeta& m) {
     int k = 0;
     readArr(root.get("cyl_fuel_trim"), n.cylFuel, kCalMaxCyl, k);
     readArr(root.get("cyl_spark_trim"), n.cylSpark, kCalMaxCyl, k);
+    readArr(root.get("knock_gain"), n.knockGain, kCalMaxCyl, k);
     if (const JVal* pr = root.get("protection"))
         for (int i = 0; i < kProtCount; ++i) {
             const JVal* r = pr->get(protInfo(i).key);
@@ -685,7 +692,7 @@ const EngineField kEngineFields[] = {
     EI("glow_plugs", glowPlugs), EF("egr_valve_dia_mm", egrValveDia_mm), EI("vgt", vgt), EF("vgt_min_area", vgtMinArea),
     EI("egr_cooler", egrCooler), EF("egr_cooler_eff", egrCoolerEff), EI("diesel_inj_system", dieselInjSystem), EF("rail_max_bar", railMaxBar),
     EI("nozzle_holes", nozzleHoles), EF("nozzle_hole_dia_mm", nozzleHoleDia_mm),
-    EI("emap_sensor", emapSensor), EI("wideband_pos", widebandPos), EI("egt_per_cyl", egtPerCyl), EI("egt_post_turbo", egtPostTurbo),
+    EI("emap_sensor", emapSensor), EI("wideband_pos", widebandPos), EI("knock_sensors", knockSensors), EI("egt_per_cyl", egtPerCyl), EI("egt_post_turbo", egtPostTurbo),
     // exhaust
     EI("header", header), EFA("primary_len_mm", primaryLen_mm, kMaxCyl), EF("primary_dia_mm", primaryDia_mm),
     EF("secondary_len_mm", secondaryLen_mm), EF("collector_len_mm", collectorLen_mm), EF("collector_dia_mm", collectorDia_mm),
@@ -872,6 +879,7 @@ bool engineFromJson(const std::string& text, EngineParams& p, EngineMeta& m, std
     n.cvDepression_kPa = 1.5f; n.cvDamper_s = 0.15f; n.needle = 1; n.slideCutaway = 2.5f; n.carbHeat = 0;
     // (S7: crankcase ventilation / EVAP - an older file gets what a new engine of its kind has)
     n.ringWear = 0; n.pcvType = -1; n.pcvFault = 0; n.canister_L = -1; n.evapFault = 0;
+    n.knockSensors = -1;   // (S3: auto)
     char* base = reinterpret_cast<char*>(&n);
     for (const EngineField& fd : kEngineFields) {
         const JVal* j = e->get(fd.key);
@@ -916,6 +924,7 @@ bool engineFromJson(const std::string& text, EngineParams& p, EngineMeta& m, std
     n.ringWear = clampv(n.ringWear, 0.0f, 2.0f); n.pcvType = clampv((int)n.pcvType, 0, (int)PcvType::Count - 1);
     n.pcvFault = clampv((int)n.pcvFault, 0, kPcvFaultCount - 1); n.canister_L = clampv(n.canister_L, 0.0f, 5.0f);
     n.evapFault = clampv((int)n.evapFault, 0, kEvapFaultCount - 1);
+    n.knockSensors = clampv((int)n.knockSensors, -1, 2);
     n.egrCooler = n.egrCooler ? 1 : 0; n.egrCoolerEff = clampv(n.egrCoolerEff, 0.0f, 0.98f); n.dieselInjSystem = n.dieselInjSystem ? 1 : 0;
     n.railMaxBar = clampv(n.railMaxBar, 200.0f, 3000.0f); n.nozzleHoles = clampv((int)n.nozzleHoles, 1, 12); n.nozzleHoleDia_mm = clampv(n.nozzleHoleDia_mm, 0.05f, 0.40f);
     n.camLayout = (CamLayout)clampv((int)n.camLayout, 0, 2); n.camDrive = (CamDrive)clampv((int)n.camDrive, 0, 2); n.cooling = (Cooling)clampv((int)n.cooling, 0, 1);

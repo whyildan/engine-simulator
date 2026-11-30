@@ -149,6 +149,8 @@ struct EngineParams {
     // ---------------------------------------------------------- exhaust sensors (Package 2)
     int32_t emapSensor;       // exhaust manifold pressure sensor (turbo: before the turbine)
     int32_t widebandPos;      // 0 = collector (before a turbine), 1 = downpipe (after the turbine)
+    int32_t knockSensors;     // knock sensors on the block (S3): -1 auto (one per bank / per half of a long inline), 0-2
+    int32_t knockScopeCyl;    // the cylinder the knock scope shows (UI; 0-based)
     int32_t egtPerCyl;        // a thermocouple in every primary (per-cylinder EGT)
     int32_t egtPostTurbo;     // second thermocouple after the turbine
 

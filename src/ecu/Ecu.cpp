@@ -26,14 +26,16 @@ void Ecu::init(const EngineParams& p, double vdCyl, int ports, double revsPerEve
 // take the new calibration - except VE tables the tuner did not touch (they may hold auto-tune results)
 void Ecu::apply(const EngineParams& p) {
     p_ = p;
-    Table2D keepVe = cal_.veMap, keepTps = cal_.veTps, keepLtft = cal_.ltft;
+    Table2D keepVe = cal_.veMap, keepTps = cal_.veTps, keepLtft = cal_.ltft, keepKnock = cal_.knockLearned;
     bool veSame = std::memcmp(&p.cal.veMap, &lastIn_.veMap, sizeof(Table2D)) == 0;
     bool tpsSame = std::memcmp(&p.cal.veTps, &lastIn_.veTps, sizeof(Table2D)) == 0;
     bool ltftSame = std::memcmp(&p.cal.ltft, &lastIn_.ltft, sizeof(Table2D)) == 0;
+    bool knockSame = std::memcmp(&p.cal.knockLearned, &lastIn_.knockLearned, sizeof(Table2D)) == 0;
     cal_ = p.cal;
     if (veSame) { cal_.veMap = keepVe; cal_.veMap.locked = p.cal.veMap.locked; }
     if (tpsSame) { cal_.veTps = keepTps; cal_.veTps.locked = p.cal.veTps.locked; }
     if (ltftSame) { cal_.ltft = keepLtft; cal_.ltft.locked = p.cal.ltft.locked; }
+    if (knockSame) { cal_.knockLearned = keepKnock; cal_.knockLearned.locked = p.cal.knockLearned.locked; }
     lastIn_ = p.cal;
     dbwIdentity_ = true;
     for (int i = 0; i < cal_.dbwMap.n && i < kCurveMax; ++i)
@@ -119,20 +121,104 @@ void Ecu::protectionStep(double dt, const SensorReadings& s, double rpm, double 
 
 // ---- knock control: the knock window attributes each combustion's knock to its cylinder; a knocking cylinder
 //      is retarded a step, every cylinder creeps back to the map at the recovery rate
+//      (S3: the level each combustion gives through the knock interface chip - band-pass, gain, window - against the
+//      threshold table over rpm x cylinder, or against the background the ECU learns from the clean combustions x a
+//      factor; the step grows with how far the level went over; optional knock learning per rpm x MAP cell; a sensor
+//      that stays too quiet at speed is taken as failed)
 void Ecu::knockStep(double dt, const SensorReadings& s, double rpm) {
-    const bool on = cal_.knockControl && rpm > cal_.knockMinRpm && !s.fallback[kSnsKnock];
+    const bool sparkEngine = !isDiesel(p_);
+    const bool on = cal_.knockControl && sparkEngine && rpm > cal_.knockMinRpm && !s.fallback[kSnsKnock];
+    const double flexK = curveLookup(cal_.flexKnock, flexPct);
+    // threshold-table column nearest this speed (the background is learned per column)
+    int col = 0;
+    for (int k = 1; k < cal_.knockThr.nx; ++k)
+        if (std::fabs(cal_.knockThr.x[k] - rpm) < std::fabs(cal_.knockThr.x[col] - rpm)) col = k;
+    bool anyEvent = false;
+    double levelSum = 0; int levelN = 0;
+    // the learned background of a cylinder is held to 1.3x the cylinders' median: a cylinder that knocks from the
+    // start would otherwise learn its own knock as its background
+    double bgMed = 0;
+    {
+        double v[kMaxCyl]; int m = 0;
+        for (int i = 0; i < ports_ && i < kMaxCyl; ++i) if (noiseN_[i][col] >= 20) v[m++] = noiseEst_[i][col];
+        if (m > 0) { std::sort(v, v + m); bgMed = m % 2 ? v[m / 2] : 0.5 * (v[m / 2 - 1] + v[m / 2]); }
+    }
     for (int i = 0; i < kMaxCyl; ++i) {
         bool event = false;
+        double added = 0;
         if (s.knockSeq[i] != knockSeqSeen_[i]) {
-            if (knockSeqInit_ && on && i < ports_ && s.knockCyl[i] > cal_.knockThreshold * curveLookup(cal_.flexKnock, flexPct)) event = true;
+            const double lv = s.knockCyl[i];
+            knockLevel[i] = lv;
+            double thr = tableLookup(cal_.knockThr, rpm, i + 1.0) * std::max(0.0f, cal_.knockThreshold);
+            // (a cylinder that has too few clean combustions yet - it may knock all the time - takes the others')
+            if (cal_.knockThrMode == 1 && bgMed > 0)
+                thr = (noiseN_[i][col] >= 20 ? std::min(noiseEst_[i][col], 1.3 * bgMed) : 1.3 * bgMed) * std::max(1.0f, cal_.knockNoiseFactor);
+            thr *= flexK;
+            knockThrNow[i] = thr;
+            if (knockSeqInit_ && i < ports_) {
+                if (on && lv > thr && thr > 0) {
+                    event = true;
+                    added = cal_.knockRetardStep + std::max(0.0f, cal_.knockRetardProp) * (lv / thr - 1.0);
+                } else if (lv > 0 && lv < 1.5 * std::max(1e-6, noiseN_[i][col] > 0 ? noiseEst_[i][col] : lv)) {
+                    // a clean combustion: the background (an outlier - knock below the threshold - is left out)
+                    noiseEst_[i][col] += (lv - noiseEst_[i][col]) * (noiseN_[i][col] < 20 ? 1.0 / (noiseN_[i][col] + 1) : 0.05);
+                    ++noiseN_[i][col];
+                }
+                levelSum += lv; ++levelN;
+            }
             knockSeqSeen_[i] = s.knockSeq[i];
         }
-        if (event) { knockRetard[i] = std::min((double)cal_.knockMaxRetard, knockRetard[i] + cal_.knockRetardStep); ++knockEvents; }
+        knockNoise[i] = noiseN_[i][col] > 0 ? noiseEst_[i][col] : 0.0;
+        if (event) {
+            knockRetard[i] = std::min((double)cal_.knockMaxRetard, knockRetard[i] + added); ++knockEvents; anyEvent = true;
+            // knock learning: part of the step goes into the cell (bilinear, like the LTFT)
+            if (cal_.knockLearn && !cal_.knockLearned.locked) {
+                Table2D& t = cal_.knockLearned;
+                const CellWeights w = tableWeights(t, rpm, mapUsed);
+                const int iy[2] = {w.iy0, w.iy1}, ix[2] = {w.ix0, w.ix1};
+                const double wy[2] = {1 - w.wy, w.wy}, wx[2] = {1 - w.wx, w.wx};
+                for (int a = 0; a < 2; ++a)
+                    for (int b = 0; b < 2; ++b) {
+                        if ((a && iy[1] == iy[0]) || (b && ix[1] == ix[0])) continue;
+                        float& cell = t.v[iy[a]][ix[b]];
+                        cell = (float)clampv(cell + cal_.knockLearnRate * added * wy[a] * wx[b], 0.0, (double)cal_.knockMaxRetard);
+                    }
+                ++knockLearnSeq;
+            }
+        }
         else knockRetard[i] = std::max(0.0, knockRetard[i] - cal_.knockRecover * dt);
         if (!cal_.knockControl || i >= ports_) knockRetard[i] = 0;
+    }
+    // the learned retard gives back slowly while the cell in use stays clean (after 2 s without knock)
+    cleanT_ = anyEvent ? 0.0 : cleanT_ + dt;
+    if (cal_.knockLearn && !cal_.knockLearned.locked && on && cleanT_ > 2.0) {
+        Table2D& t = cal_.knockLearned;
+        const CellWeights w = tableWeights(t, rpm, mapUsed);
+        const int iy[2] = {w.iy0, w.iy1}, ix[2] = {w.ix0, w.ix1};
+        const double wy[2] = {1 - w.wy, w.wy}, wx[2] = {1 - w.wx, w.wx};
+        for (int a = 0; a < 2; ++a)
+            for (int b = 0; b < 2; ++b) {
+                float& cell = t.v[iy[a]][ix[b]];
+                cell = (float)std::max(0.0, cell - cal_.knockLearnDecay * dt * wy[a] * wx[b]);
+            }
+        if (time_ - knockSeqT_ > 0.5) { ++knockLearnSeq; knockSeqT_ = time_; }
+    }
+    knockLearnNow = cal_.knockLearn && cal_.knockControl ? tableLookup(cal_.knockLearned, rpm, mapUsed) : 0.0;
+    // sensor plausibility: above 2000 rpm the engine's own noise must show - a quiet sensor is disconnected / dead
+    // (the mean level of the combustions over each second at speed)
+    if (sparkEngine && cal_.knockControl && rpm > 2000.0) {
+        quietSum_ += levelSum; quietN_ += levelN; quietT_ += dt;
+        if (quietT_ >= 1.0) {
+            if (quietN_ > 0) knockSensorFault = quietSum_ / quietN_ < cal_.knockMinNoise;
+            quietSum_ = quietT_ = 0; quietN_ = 0;
+        }
+    } else { quietSum_ = quietT_ = 0; quietN_ = 0; }
+    if (!cal_.knockControl || !sparkEngine) knockSensorFault = false;
+    for (int i = 0; i < kMaxCyl; ++i) {
+        cmd.cylRetard[i] = i < ports_ ? knockRetard[i] + knockLearnNow : 0.0;
         // failed knock sensor: no knock detection -> a fixed safety retard instead
-        cmd.cylRetard[i] = knockRetard[i];
-        if (cal_.knockControl && s.fallback[kSnsKnock] && i < ports_) cmd.cylRetard[i] = std::max(knockRetard[i], 0.5 * cal_.knockMaxRetard);
+        if (cal_.knockControl && sparkEngine && (s.fallback[kSnsKnock] || knockSensorFault) && i < ports_)
+            cmd.cylRetard[i] = std::max(cmd.cylRetard[i], 0.5 * cal_.knockMaxRetard);
     }
     knockSeqInit_ = true;
 }

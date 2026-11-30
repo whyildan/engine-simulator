@@ -1,6 +1,7 @@
 #include "sim/Simulator.h"
 #include "sim/DataLog.h"
 #include <chrono>
+#include <cstring>
 #include <cmath>
 #include <thread>
 #include <algorithm>
@@ -325,6 +326,26 @@ void Simulator::render(float* out, int frames) {
     }
     t.chargeT = (float)(e.boost.chargeT - 273.15); t.fiPowerKw = (float)e.boost.powerKw;
     if (t.ltftSeq != e.ecu.ltftSeq || t.calLtft.nx == 0) { t.calLtft = e.ecu.cal().ltft; t.ltftSeq = e.ecu.ltftSeq; }
+    {
+        const KnockSystem& k = e.knock;
+        for (int i = 0; i < kMaxCyl; ++i) {
+            t.knockLevel[i] = (float)e.ecu.knockLevel[i]; t.knockThr[i] = (float)e.ecu.knockThrNow[i]; t.knockNoise[i] = (float)e.ecu.knockNoise[i];
+            t.knockPath[i] = (float)k.pathGain(i); t.knockSensorOf[i] = k.sensorOf(i); t.knockIdx[i] = 0;
+        }
+        for (int c = 0; c < e.cylinders(); ++c) {
+            const int port = e.rotary() ? c / 3 : c;
+            if (port < kMaxCyl) t.knockIdx[port] = std::max(t.knockIdx[port], (float)e.cyl(c).knock);
+        }
+        t.knockLearnNow = (float)e.ecu.knockLearnNow; t.knockSensorFault = e.ecu.knockSensorFault; t.knockSensors = k.sensors();
+        std::memcpy(t.knockScopeRaw, k.scopeRaw, sizeof(t.knockScopeRaw)); std::memcpy(t.knockScopeFilt, k.scopeFilt, sizeof(t.knockScopeFilt));
+        std::memcpy(t.knockScopeWin, k.scopeWin, sizeof(t.knockScopeWin));
+        // the history oldest first
+        for (int j = 0; j < KnockSystem::kHist; ++j) {
+            const int s = (k.histW + j) % KnockSystem::kHist;
+            t.knockHistLevel[j] = k.histLevel[s]; t.knockHistRpm[j] = k.histRpm[s]; t.knockHistCyl[j] = k.histCyl[s];
+        }
+    }
+    if (t.knockLearnSeq != e.ecu.knockLearnSeq || t.calKnockLearned.nx == 0) { t.calKnockLearned = e.ecu.cal().knockLearned; t.knockLearnSeq = e.ecu.knockLearnSeq; }
     t.ecuStft = (float)e.ecu.stft; t.ecuLtft = (float)e.ecu.ltftNow;
     for (int i = 0; i < kMaxCyl; ++i) t.knockRetard[i] = (float)e.ecu.cmd.cylRetard[i];
     t.knockEvents = e.ecu.knockEvents;

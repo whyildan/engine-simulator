@@ -1574,7 +1574,7 @@ pipe V8 belum ter-render").
 
 ### Rencana ECU standalone + jenis bahan bakar (disetujui 2026-11-29)
 Permintaan: "lebih banyak jenis sistem injeksi dan karburator" + "kaya ECU standalone (Link, Haltech), apa yang kurang?".
-Urutan: **S1 + S2** ✅ → **E1** ✅ (katalog + sirkuit karbu) → **S7** ✅ (EVAP purge + PCV) → S3 (knock ala standalone) → S4 (output
+Urutan: **S1 + S2** ✅ → **E1** ✅ (katalog + sirkuit karbu) → **S7** ✅ (EVAP purge + PCV) → **S3** ✅ (knock ala standalone) → S4 (output
 tambahan: kipas, pompa bensin PWM, water/meth, intercooler spray, A/C, shift light, pit limiter) → E2 (injeksi mekanis:
 K/KE-Jetronic, Hilborn, Kugelfischer) → E3 (GDI + dual port/DI) → S5 (map switching, tabel bebas, GP output, virtual aux)
 → S6 (triggerscope, kode fault, delay lambda per bank). Tiap paket dites dan dilaporkan sebelum lanjut. Rencana lengkap
@@ -1726,6 +1726,42 @@ ring. Modul baru `src/sim/Breathing.h/.cpp`, dipanggil dari `Engine::step` setel
 - `ringWear < 0` = ring kedap (hanya untuk test rig, tidak ada di UI): `sim_tests` "motored closed cylinder" memeriksa
   keseimbangan massa silinder sendiri.
 - Tes: `evap_pcv_test`.
+
+### S3 – knock control ala ECU standalone ✅ (2026-11-30)
+Sebelumnya "sensor knock" langsung memberi ECU indeks knock per silinder dari fisika (Livengood-Wu) – tanpa sinyal,
+frekuensi, jendela, gain atau noise. Sekarang (`src/sim/KnockSensor.h/.cpp`, `Ecu::knockStep`):
+- **Sinyal**: saat integral Livengood-Wu melewati 1 (end gas menyala sendiri) ruang bakar berdering di mode Draper –
+  keliling pertama 1.841·c/(π·B) + mode 3.054 dan radial 3.832 (bobot 1 / 0.45 / 0.3 – dipilih), c dari suhu gas (γ 1.3).
+  Rumus ECU f = 900/(π·r) (ECUMaster, Silicon Chip 1995) = mode pertama dengan c ±980 m/s. Amplitudo MAPO = 0.17 × sisa end
+  gas × tekanan silinder (dipilih; knock batas ±1–1.4 bar; literatur: ringan < 1 bar, berat > 10 bar), meluruh τ 1 ms
+  (dipilih). Blok: 5 g per bar di silinder terdekat (dipilih), −3 dB per jarak silinder (dipilih). Noise mesin: dering mode
+  blok (1.4× frekuensi knock, Q 12) dari dudukan katup (±1 g di 3000 rpm), + pita lebar 2 g × (0.15 + (rpm/6000)²) rms
+  (dipilih; paten US 4899711 / US 6591660: noise naik ±10× dari idle ke rpm maks). Sensor Bosch KS4 26 mV/g. Sensor: auto
+  satu per bank (V/boxer), dua pada inline ≥5 silinder, satu selain itu; atau 0–2 (Engine Setup > Parts).
+- **Chip** (meniru TI TPIC8101): per kanal sensor band-pass (Q 3 – dipilih) di frekuensi kalibrasi → gain silinder yang
+  jendelanya terbuka → disearahkan → dirata-rata selama jendela (derajat setelah TDC pembakaran silinder itu, kurva start /
+  lebar per rpm) → **knock level** per pembakaran (×50 – skala dipilih: noise ±0.2–1, knock ±1–5).
+- **ECU**: threshold dari tabel rpm × silinder (× pengali `knock_threshold` lama – file kalibrasi lama tetap jalan) atau
+  **noise yang dipelajari** × faktor (rata-rata pembakaran bersih per silinder per kolom rpm; dibatasi 1.3 × median
+  silinder lain – silinder yang knock sejak awal tidak "mempelajari" knock-nya sendiri; yang belum punya 20 sampel bersih
+  memakai median itu). Retard = langkah + `knockRetardProp` per 100 % di atas threshold. **Knock learning** (opsional):
+  sebagian retard disimpan di tabel rpm × MAP, dikembalikan pelan saat sel bersih. **Diagnosa**: di atas 2000 rpm rata-rata
+  level < `knockMinNoise` selama 1 s → sensor dianggap rusak → retard pengaman (setengah maks). Diesel: tidak ada knock
+  control.
+- Kalibrasi dasar: frekuensi dari bore, gain 1, jendela 10–60° ATDC, threshold 2 × noise model (3× terlalu tinggi: knock
+  di 6000 rpm hilang), `knockMinNoise` 0.3 × noise di 2000 rpm.
+- UI: Ignition Tuning > Knock control (frekuensi + "From bore", gain per silinder dengan path gain, kurva jendela, tabel
+  threshold / mode noise, retard, learning + tabelnya); **Live Dashboard > Knock scope** (sinyal mentah + band-pass per
+  derajat dengan jendela diarsir, batang level vs threshold vs noise, plot level vs rpm dengan garis threshold); log
+  knock_level, knock_margin, knock_learn.
+- Hasil (`knock_test`, K20 86 mm): dering 6400 Hz (rumus 6662); noise 0.15 / 0.29 / 0.83 di 1500 / 3000 / 6000 rpm (×5.5);
+  +12° di 3000 rpm level 3.06 = 10.7× noise, filter salah (15 kHz) hanya 2.7×; silinder ujung terdengar 0.72×, gain 1.40
+  menyamakannya; cuma silinder 3 yang +12° yang di-retard (10°, lain < 1°); threshold ×10: tabel gagal, mode noise 9.9°;
+  tanpa sensor → fault + 5°; learning 6.4° di sel itu.
+- Batasan: suara "ping" di audio masih jalur lama (belum memakai osilasi ini); sensor kedua tidak mendengar bank lain
+  (crosstalk tidak dimodelkan); noise pita lebar sama untuk semua silinder (di mesin asli noise lokal katup/piston berbeda per
+  silinder – di sini hanya lewat dudukan katup).
+- Tes: `knock_test`.
 
 ## 5. Keputusan (sudah disepakati)
 

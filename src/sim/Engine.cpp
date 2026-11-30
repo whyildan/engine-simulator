@@ -42,6 +42,7 @@ Engine::Engine(const EngineParams& p, double fs) : p_(p), fs_(fs) {
     crankcaseInit();
     breath.reset(p_, ratedDisplacementL(p_));
     breathSetup();
+    knock.setup(p_, nPorts_, geom_.boreEq * 1e3, fs);
     pvPos_ = twoStroke_ && p_.tsPowerValve ? 0.0 : 1.0;
     exhaust.build(p_, phase_, fs);
     boost.init(p_, fs);
@@ -247,6 +248,7 @@ void Engine::apply(const EngineParams& p) {
     fuelSetup(false);
     breath.apply(p_);
     breathSetup();
+    if (knockSensorCount(p_) != knock.sensors() || old.Vd != geom_.Vd) knock.setup(p_, nPorts_, geom_.boreEq * 1e3, fs_);
 }
 
 // S7: the leakage area past the rings of each cylinder - scaled with the bore (the ring gaps grow with it), doubled
@@ -449,12 +451,10 @@ void Engine::ecuTick(double h, double pedal, double rpm) {
     t.in.crankSync = crankSync_;
     t.in.camSync = camSync_;
     t.v[kSnsCMP] = 1.0;
-    t.v[kSnsKnock] = knockMax;
-    for (int i = 0; i < (int)cyls_.size(); ++i) {
-        const int port = clampv(portOf_[i], 0, kMaxCyl - 1);
-        t.knockCyl[port] = std::max(t.knockCyl[port], cyls_[i].knock);
-        t.knockSeq[port] += cyls_[i].cycles;
-    }
+    // knock sensor (S3): what the interface chip reports - the recent highest level, and per cylinder its last level
+    // with a counter for each new one
+    t.v[kSnsKnock] = knock.levelMax();
+    for (int port = 0; port < nPorts_ && port < kMaxCyl; ++port) { t.knockCyl[port] = knock.level(port); t.knockSeq[port] = knock.seq(port); }
     t.v[kSnsEGT] = egtProbe_ - 273.15;
     t.v[kSnsOilP] = oilBar;
     t.v[kSnsOilT] = thermal.oilC;
@@ -1212,6 +1212,7 @@ void Engine::stepCylinder(int i, double dt, double phiPrev, double phi, double r
     // ---- valve closing events (IVC: trapped charge, mechanical tick). Two-stroke: the charge is trapped when the
     //      last port closes (the exhaust, after the transfers)
     c.valveSeatEvent = !geom_.rotary && !cc && ((c.prevIntakeOpen && !inOpen) || (c.prevExhaustOpen && !exOpen));
+    if (c.valveSeatEvent) knock.valveImpact(port, rpm);
     const bool trapOpen = cc ? (inOpen || exOpen) : inOpen;
     if (c.prevIntakeOpen && !trapOpen) {
         if (cc) {   // this cycle's scavenging: delivery ratio (reference: the swept volume at ambient density),
@@ -1391,7 +1392,11 @@ void Engine::stepCylinder(int i, double dt, double phiPrev, double phi, double r
         tu += 0.6 * (thermal.coolantC - 90.0);           // hot coolant / walls
         if (tu > 650.0) {
             const double on = fuel_.octaneIndex(knockOnK(c.pIvc / 101325.0));
+            const double before = c.lwI;
             c.lwI += dt / knockDelayS(on, c.p, tu);
+            // the end gas autoignites now: the chamber rings (S3) - harder the more end gas is left
+            if (before < 1.0 && c.lwI >= 1.0)
+                knock.kick(i, port, kKnockMapoPerP * (1.0 - (c.burning ? clampv(c.xPrev, 0.0, 1.0) : 0.0)) * c.p, c.T);
         }
         if (tu > c.knockCycle) { c.knockCycle = tu; c.knockPCycle = c.p; }
         if (exOpen) closeKnockWindow(c);   // no burn this cycle (misfire / cut): closes at exhaust opening
@@ -1618,6 +1623,14 @@ void Engine::step(double dt, double pedal, double loadTorque, bool signedLoad) {
         mafExtra_ += (bo.mafAirKgs - mafExtra_) * std::min(1.0, dt / 0.05);
     } else mafExtra_ = 0;
     bbM_ = bbMf_ = bbMb_ = linerKg_ = 0;
+
+    // ---- knock sensing (S3): the block signal and the ECU's knock chip with its calibration (frequency, gains, window)
+    {
+        double phis[kMaxCyl * 3];
+        const int nc = std::min((int)cyls_.size(), kMaxCyl * 3);
+        for (int i = 0; i < nc; ++i) phis[i] = cyls_[i].prevPhi;
+        knock.step(dt, rpm, nc, phis, portOf_, cycle_, ecu.cal(), clampv((int)p_.knockScopeCyl, 0, nPorts_ - 1));
+    }
 
     // ---- afterfire (unburned fuel + oxygen igniting in a hot primary)
     for (int i = 0; i < n; ++i) {

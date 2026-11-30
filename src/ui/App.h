@@ -179,6 +179,7 @@ private:
     void panelExhaust();
     void panelDyno();
     void panelScope();
+    void panelKnockScope();   // S3: the knock sensor signal, levels and thresholds
     void panelEngineView();
     void panelAudio();
     void panelComponents();
@@ -247,7 +248,7 @@ private:
     bool firstFrame_ = true;
     bool equalPrimaries_ = true;
     bool showDemo_ = false;
-    int learnSeen_ = -1, ltftSeen_ = -2;
+    int learnSeen_ = -1, ltftSeen_ = -2, knockLearnSeen_ = -2;
     float scopeZoom_ = 1;
     std::vector<float> fftMag_;
     std::vector<float> mapTrailX_, mapTrailY_;

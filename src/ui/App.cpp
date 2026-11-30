@@ -213,6 +213,14 @@ void App::frame(float dt) {
             std::memcpy(p_.cal.ltft.v, tel_.calLtft.v, sizeof(tel_.calLtft.v)); sent_.cal.ltft = p_.cal.ltft;
         }
     }
+    // learned knock retard (S3), the same way
+    if (tel_.knockLearnSeq != knockLearnSeen_ && tel_.calKnockLearned.nx > 0) {
+        knockLearnSeen_ = tel_.knockLearnSeq;
+        if (std::memcmp(&p_.cal.knockLearned, &sent_.cal.knockLearned, sizeof(Table2D)) == 0 && tel_.calKnockLearned.nx == p_.cal.knockLearned.nx &&
+            tel_.calKnockLearned.ny == p_.cal.knockLearned.ny) {
+            std::memcpy(p_.cal.knockLearned.v, tel_.calKnockLearned.v, sizeof(tel_.calKnockLearned.v)); sent_.cal.knockLearned = p_.cal.knockLearned;
+        }
+    }
     pullDyno();
     recordScope(dt);
     recordOpTrail(dt);

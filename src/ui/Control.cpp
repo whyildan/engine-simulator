@@ -3,6 +3,7 @@
 #include "ui/App.h"
 #include "ui/Widgets.h"
 #include "sim/Breathing.h"
+#include "sim/KnockSensor.h"
 #include "imgui.h"
 #include "implot.h"
 #include <algorithm>
@@ -109,20 +110,75 @@ void App::tabPurge() {
 void App::tabKnock() {
     Calibration& c = p_.cal;
     ImGui::PushItemWidth(-260);
+    const Calibration* ref = hasRef_ ? &refCal_ : nullptr;
+    const int n = std::clamp((int)p_.cylinders, 1, kMaxCyl);
     bool on = c.knockControl != 0;
     if (ImGui::Checkbox("Knock control enabled", &on)) c.knockControl = on;
-    Help("The knock sensor signal is windowed by crank angle, so each combustion's knock is attributed to\n"
-         "its cylinder. A cylinder that knocks above the threshold is retarded one step; all cylinders creep\n"
-         "back to the map at the recovery rate. A failed knock sensor gives a fixed safety retard (half the max).");
-    ImGui::SliderFloat("Knock threshold", &c.knockThreshold, 0.2f, 4.0f, "%.2f index");
+    Help("The knock sensor on the block hears every cylinder plus the engine's own mechanical noise. The ECU's knock\n"
+         "chip band-passes it at the knock frequency, multiplies it by the gain of the cylinder whose window is open\n"
+         "and averages the rectified signal over that window (crank degrees after its firing TDC): one knock level\n"
+         "per combustion. Above the threshold it is knock: that cylinder is retarded a step (plus a share of how far\n"
+         "the level went over); all creep back at the recovery rate. A failed / silent sensor: a fixed safety retard\n"
+         "(half the max). Watch it on Live Dashboard > Knock scope.");
+    ImGui::SeparatorText("Sensor and chip");
+    ImGui::Text("Knock sensors fitted: %d (Engine Setup > Parts)%s", tel_.knockSensors, tel_.knockSensorFault ? "   SENSOR TOO QUIET - taken as failed" : "");
+    ImGui::SliderFloat("Knock frequency", &c.knockFreqHz, 1000, 20000, "%.0f Hz");
+    ImGui::SameLine();
+    if (ImGui::SmallButton("From bore")) c.knockFreqHz = (float)std::round(knockFreqFromBore(p_.bore_mm) / 10.0) * 10.0f;
+    {
+        char hb[256];
+        std::snprintf(hb, sizeof(hb), "The band-pass centre: the chamber's first circumferential mode, f = 900 / (pi r) with r the bore radius in m\n"
+                      "(%.0f mm bore: %.0f Hz). A wrong frequency passes only the noise - knock goes unseen.", p_.bore_mm, knockFreqFromBore(p_.bore_mm));
+        Help(hb);
+    }
+    if (ImGui::TreeNode("Gain per cylinder")) {
+        for (int i = 0; i < n; ++i) {
+            char lb[32]; std::snprintf(lb, sizeof(lb), "%s %d##kg", isRotary(p_) ? "Rotor" : "Cyl", i + 1);
+            ImGui::SliderFloat(lb, &c.knockGain[i], 0.1f, 4.0f, "%.2f");
+            ImGui::SameLine(); ImGui::TextDisabled("path %.2f  sensor %d", tel_.knockPath[i], tel_.knockSensorOf[i] + 1);
+        }
+        Help("A cylinder far from its sensor is heard weaker (its knock and its share of the noise): raise its gain until\n"
+             "the background levels of all cylinders match on the level plot.");
+        ImGui::TreePop();
+    }
+    ImGui::SeparatorText("Window (deg after firing TDC, over rpm)");
+    curveEd_[kCalKnockWinStart].drawCurve("kwins", c.knockWinStart, calCurveInfo(kCalKnockWinStart), tel_.rpm, tel_.running, ref ? &ref->knockWinStart : nullptr);
+    curveEd_[kCalKnockWinWidth].drawCurve("kwinw", c.knockWinWidth, calCurveInfo(kCalKnockWinWidth), tel_.rpm, tel_.running, ref ? &ref->knockWinWidth : nullptr);
+    Help("Knock comes after the pressure peak, ~5-40 deg ATDC. A window that also covers a valve closing (another\n"
+         "cylinder's) adds its impact to the background.");
+    ImGui::SeparatorText("Threshold");
+    ImGui::Combo("Threshold from", &c.knockThrMode, "Threshold table (rpm x cylinder)\0Learned background x factor\0");
+    if (c.knockThrMode == 1) ImGui::SliderFloat("Background factor", &c.knockNoiseFactor, 1.2f, 6.0f, "x%.2f");
+    ImGui::SliderFloat("Threshold multiplier", &c.knockThreshold, 0.2f, 4.0f, "x%.2f");
+    Help("Learned background: the ECU averages the levels of the clean combustions per cylinder and rpm column; until\n"
+         "a column has 20 of them it uses the table.");
+    if (c.knockThrMode == 0) {
+        OpPoint op; op.x = tel_.rpm; op.y = std::clamp((float)p_.knockScopeCyl + 1.0f, 1.0f, (float)n); op.valid = tel_.running;
+        tabEd_[kCalKnockThr].draw("kthr", c.knockThr, calTableInfo(kCalKnockThr), op, nullptr, ref ? &ref->knockThr : nullptr, refName_.c_str());
+    }
+    ImGui::SeparatorText("Retard");
     ImGui::SliderFloat("Retard per knock event", &c.knockRetardStep, 0.25f, 5.0f, "%.2f deg");
+    ImGui::SliderFloat("Extra per 100 % over", &c.knockRetardProp, 0.0f, 6.0f, "%.1f deg");
     ImGui::SliderFloat("Max knock retard", &c.knockMaxRetard, 1, 20, "%.0f deg");
     ImGui::SliderFloat("Recovery rate", &c.knockRecover, 0.1f, 10.0f, "%.1f deg/s");
     ImGui::SliderFloat("Active above", &c.knockMinRpm, 0, 4000, "%.0f rpm");
+    ImGui::SliderFloat("Sensor fault below", &c.knockMinNoise, 0.0f, 1.0f, "%.3f level");
+    Help("Above 2000 rpm the engine's own noise always shows: a level below this for a second means the sensor is\n"
+         "disconnected or dead - the ECU then runs the safety retard.");
+    bool learn = c.knockLearn != 0;
+    if (ImGui::Checkbox("Knock learning", &learn)) c.knockLearn = learn;
+    Help("Part of each event's retard is kept in a cell of rpm x MAP and applied every time the engine is there again\n"
+         "(adaptive, like an OEM's octane learning); it gives back slowly while that cell stays clean.");
+    if (c.knockLearn) {
+        ImGui::SliderFloat("Learn share", &c.knockLearnRate, 0.05f, 1.0f, "%.2f");
+        ImGui::SliderFloat("Give back", &c.knockLearnDecay, 0.0f, 0.5f, "%.2f deg/s");
+        if (ImGui::Button("Clear learned retard")) for (auto& row : c.knockLearned.v) for (float& v : row) v = 0;
+        OpPoint op; op.x = tel_.rpm; op.y = tel_.ecuMap; op.valid = tel_.running;
+        tabEd_[kCalKnockLearn].draw("klearn", c.knockLearned, calTableInfo(kCalKnockLearn), op, nullptr, ref ? &ref->knockLearned : nullptr, refName_.c_str());
+    }
     ImGui::PopItemWidth();
     ImGui::SeparatorText("Live");
-    ImGui::Text("Knock sensor %.2f   events %d", tel_.snsValue[kSnsKnock], tel_.knockEvents);
-    const int n = std::clamp((int)(isRotary(p_) ? p_.cylinders : p_.cylinders), 1, kMaxCyl);
+    ImGui::Text("Knock sensor %.2f   events %d   learned retard %.1f deg", tel_.snsValue[kSnsKnock], tel_.knockEvents, tel_.knockLearnNow);
     if (ImPlot::BeginPlot("##kr", ImVec2(-1, ImGui::GetFontSize() * 12), ImPlotFlags_NoLegend | ImPlotFlags_NoMenus)) {
         ImPlot::SetupAxes(isRotary(p_) ? "rotor" : "cylinder", "retard deg", ImPlotAxisFlags_AutoFit, ImPlotAxisFlags_None);
         ImPlot::SetupAxisLimits(ImAxis_Y1, 0, std::max(2.0f, c.knockMaxRetard), ImPlotCond_Always);
@@ -130,6 +186,77 @@ void App::tabKnock() {
         for (int i = 0; i < n; ++i) { xs[i] = (float)(i + 1); ys[i] = tel_.knockRetard[i]; }
         ImPlot::SetNextFillStyle(ImVec4(1, 0.45f, 0.25f, 0.9f));
         ImPlot::PlotBars("retard", xs, ys, n, 0.6);
+        ImPlot::EndPlot();
+    }
+}
+
+// ------------------------------------------------------------------ Live Dashboard > Knock scope (S3)
+void App::panelKnockScope() {
+    const Calibration& c = p_.cal;
+    const int n = std::clamp((int)p_.cylinders, 1, kMaxCyl);
+    int sel = std::clamp((int)p_.knockScopeCyl, 0, n - 1);
+    ImGui::PushItemWidth(ImGui::GetFontSize() * 8);
+    if (ImGui::SliderInt(isRotary(p_) ? "Rotor##ks" : "Cylinder##ks", &sel, 1 - 1, n - 1, "%d")) {}
+    ImGui::PopItemWidth();
+    p_.knockScopeCyl = sel;
+    ImGui::SameLine();
+    ImGui::TextDisabled("%s %d: level %.2f / threshold %.2f   background %.2f   engine's knock index %.2f%s", isRotary(p_) ? "rotor" : "cyl", sel + 1,
+                        tel_.knockLevel[sel], tel_.knockThr[sel], tel_.knockNoise[sel], tel_.knockIdx[sel],
+                        tel_.knockSensorFault ? "   SENSOR FAULT" : "");
+    Help("Top: the selected cylinder's last cycle at its knock sensor, per crank degree after its firing TDC - the raw\n"
+         "sensor voltage (everything the block carries) and what the band-pass leaves; the shaded span is its knock\n"
+         "window. Middle: each cylinder's last knock level against its threshold. Bottom: the last levels over rpm (all\n"
+         "cylinders) with the selected cylinder's threshold - set the threshold table just above the cloud of clean\n"
+         "combustions, below the knocking ones. The knock index is the engine model's own truth (above 1 = it knocked).");
+    const int cyc = isTwoStroke(p_) ? 360 : isRotary(p_) ? 1080 : 720;
+    const float em = ImGui::GetFontSize();
+    if (ImPlot::BeginPlot("##kscope", ImVec2(-1, em * 11), ImPlotFlags_NoMenus)) {
+        ImPlot::SetupAxes("crank deg after firing TDC", "V", ImPlotAxisFlags_None, ImPlotAxisFlags_AutoFit);
+        ImPlot::SetupAxisLimits(ImAxis_X1, 0, cyc, ImPlotCond_Always);
+        static float xs[KnockSystem::kScope], win[KnockSystem::kScope];
+        float top = 0.01f;
+        for (int i = 0; i < KnockSystem::kScope; ++i) top = std::max(top, tel_.knockScopeRaw[i]);
+        for (int i = 0; i < KnockSystem::kScope; ++i) { xs[i] = (float)(i + 0.5f) * cyc / KnockSystem::kScope; win[i] = tel_.knockScopeWin[i] ? top : 0.0f; }
+        ImPlot::SetNextFillStyle(ImVec4(1.0f, 0.62f, 0.25f, 0.12f));
+        ImPlot::PlotShaded("window", xs, win, KnockSystem::kScope);
+        ImPlot::SetNextLineStyle(ImVec4(0.55f, 0.55f, 0.6f, 1));
+        ImPlot::PlotLine("raw", xs, tel_.knockScopeRaw, KnockSystem::kScope);
+        ImPlot::SetNextLineStyle(ImVec4(1.0f, 0.62f, 0.25f, 1));
+        ImPlot::PlotLine("band-passed", xs, tel_.knockScopeFilt, KnockSystem::kScope);
+        ImPlot::EndPlot();
+    }
+    if (ImPlot::BeginPlot("##klevels", ImVec2(-1, em * 9), ImPlotFlags_NoMenus)) {
+        ImPlot::SetupAxes(isRotary(p_) ? "rotor" : "cylinder", "level", ImPlotAxisFlags_AutoFit, ImPlotAxisFlags_AutoFit);
+        float xs[kMaxCyl], lv[kMaxCyl], th[kMaxCyl], bg[kMaxCyl];
+        for (int i = 0; i < n; ++i) { xs[i] = (float)(i + 1); lv[i] = tel_.knockLevel[i]; th[i] = tel_.knockThr[i]; bg[i] = tel_.knockNoise[i]; }
+        ImPlot::SetNextFillStyle(ImVec4(1.0f, 0.62f, 0.25f, 0.85f));
+        ImPlot::PlotBars("level", xs, lv, n, 0.5);
+        ImPlot::SetNextMarkerStyle(ImPlotMarker_Square, 5, ImVec4(0.9f, 0.25f, 0.2f, 1));
+        ImPlot::PlotScatter("threshold", xs, th, n);
+        ImPlot::SetNextMarkerStyle(ImPlotMarker_Circle, 3, ImVec4(0.6f, 0.6f, 0.65f, 1));
+        ImPlot::PlotScatter("background", xs, bg, n);
+        ImPlot::EndPlot();
+    }
+    if (ImPlot::BeginPlot("##klvrpm", ImVec2(-1, em * 11), ImPlotFlags_NoMenus)) {
+        ImPlot::SetupAxes("rpm", "level", ImPlotAxisFlags_AutoFit, ImPlotAxisFlags_AutoFit);
+        static float rx[KnockSystem::kHist], ry[KnockSystem::kHist], sx[KnockSystem::kHist], sy[KnockSystem::kHist];
+        int a = 0, b = 0;
+        for (int j = 0; j < KnockSystem::kHist; ++j) {
+            if (tel_.knockHistRpm[j] <= 0) continue;
+            if (tel_.knockHistCyl[j] == sel) { sx[b] = tel_.knockHistRpm[j]; sy[b] = tel_.knockHistLevel[j]; ++b; }
+            else { rx[a] = tel_.knockHistRpm[j]; ry[a] = tel_.knockHistLevel[j]; ++a; }
+        }
+        ImPlot::SetNextMarkerStyle(ImPlotMarker_Circle, 2, ImVec4(0.55f, 0.55f, 0.6f, 0.7f));
+        ImPlot::PlotScatter("other cylinders", rx, ry, a);
+        ImPlot::SetNextMarkerStyle(ImPlotMarker_Circle, 2.5f, ImVec4(1.0f, 0.62f, 0.25f, 1));
+        ImPlot::PlotScatter("selected", sx, sy, b);
+        if (c.knockThrMode == 0) {
+            float tx[kTabMax], ty[kTabMax];
+            const int nx = std::clamp((int)c.knockThr.nx, 1, kTabMax);
+            for (int k = 0; k < nx; ++k) { tx[k] = c.knockThr.x[k]; ty[k] = (float)(tableLookup(c.knockThr, c.knockThr.x[k], sel + 1.0) * c.knockThreshold); }
+            ImPlot::SetNextLineStyle(ImVec4(0.9f, 0.25f, 0.2f, 1), 2);
+            ImPlot::PlotLine("threshold", tx, ty, nx);
+        }
         ImPlot::EndPlot();
     }
 }

@@ -3,6 +3,7 @@
 #include "sim/Fuel.h"
 #include "sim/Intake.h"
 #include "sim/Breathing.h"
+#include "sim/KnockSensor.h"
 #include "core/MathUtil.h"
 #include <algorithm>
 #include <cmath>
@@ -27,6 +28,8 @@ const TableInfo kTables[kCalTableCount] = {
     {"rail",     "Rail pressure (common rail)", "rpm", "fuel mg", "bar", 100, 3000, 10},
     {"inj_timing", "Injection timing",  "rpm", "MAP kPa", "deg",    0, 1080, 1},
     {"purge",    "EVAP purge duty",    "rpm", "MAP kPa", "%",      0, 100, 1},
+    {"knock_thr", "Knock threshold",   "rpm", "cylinder", "level", 0, 20, 0.01f},
+    {"knock_learned", "Learned knock retard", "rpm", "MAP kPa", "deg", 0, 20, 0.1f},
 };
 const TableInfo kCurves[kCalCurveCount] = {
     {"crank_afr", "Cranking AFR",           "coolant C",  "", "AFR", 6, 16, 0.1f},
@@ -53,6 +56,8 @@ const TableInfo kCurves[kCalCurveCount] = {
     {"fuel_temp_fuel", "Fuel temp correction", "fuel C", "", "%",   -15, 15, 0.1f},
     {"dead_press", "Dead time by fuel pressure", "diff. bar", "", "ms", -1, 1, 0.005f},
     {"short_pulse", "Short pulse adder", "effective ms", "", "ms", -0.5f, 0.5f, 0.005f},
+    {"knock_win_start", "Knock window start", "rpm", "", "deg ATDC", -20, 120, 0.5f},
+    {"knock_win_width", "Knock window width", "rpm", "", "deg", 5, 120, 0.5f},
 };
 const TriggerInfo kTriggers[kTrigCount] = {
     {"60-2 (Bosch)", 60, 1, false},
@@ -95,6 +100,7 @@ Table2D& calTable(Calibration& c, int id) {
     case kCalLtft: return c.ltft; case kCalBoostTarget: return c.boostTarget; case kCalVtc: return c.vtcMap;
     case kCalDieselFuel: return c.dieselFuel; case kCalSoi: return c.soi; case kCalEgr: return c.egrMap;
     case kCalRail: return c.railMap; case kCalInjTiming: return c.injTiming; case kCalPurge: return c.purgeMap;
+    case kCalKnockThr: return c.knockThr; case kCalKnockLearn: return c.knockLearned;
     default: return c.veMap;
     }
 }
@@ -111,6 +117,7 @@ Curve1D& calCurve(Calibration& c, int id) {
     case kCalFlexCold: return c.flexCold; case kCalFlexKnock: return c.flexKnock; case kCalGlowPreheat: return c.glowPreheat;
     case kCalChargeBias: return c.chargeBias; case kCalFuelTemp: return c.fuelTempFuel;
     case kCalDeadPress: return c.deadPress; case kCalShortPulse: return c.shortPulse;
+    case kCalKnockWinStart: return c.knockWinStart; case kCalKnockWinWidth: return c.knockWinWidth;
     default: return c.crankAfr;
     }
 }
@@ -391,6 +398,37 @@ void generateCalibration(EngineParams& p) {
         }
     c.purgeMinEct = 70; c.purgeDelay = 10; c.purgeRamp = 5; c.purgeTrimLimit = 15; c.purgeLearn = 1;
     c.purgeFlowGs = (float)(std::round(orificeFlow(kPurgeCdA, 101325.0, 298.15, 30000.0) * 1e3 * 100.0) / 100.0);
+    // ---- knock sensing (S3): the band-pass at the bore's first circumferential mode (900 / (pi r)); gains 1; the window
+    //      from 10 to 60 deg after firing TDC (chosen: knock comes after the pressure peak, ~5-40 deg ATDC); thresholds
+    //      2x the background the noise model gives (a starting point - above the clean peaks, below most knock; set
+    //      them with the knock scope / level plot)
+    c.knockFreqHz = (float)std::round(knockFreqFromBore(p.bore_mm) / 10.0) * 10.0f;
+    for (int i = 0; i < kCalMaxCyl; ++i) c.knockGain[i] = 1.0f;
+    setCurve(c.knockWinStart, {0, 2000, 4000, 6000, 8000, 10000}, [](double, const EngineParams&) { return 10.0; }, p);
+    setCurve(c.knockWinWidth, {0, 2000, 4000, 6000, 8000, 10000}, [](double, const EngineParams&) { return 50.0; }, p);
+    {
+        Table2D& t = c.knockThr;
+        const int n = clampv((int)p.cylinders, 1, kTabMax);
+        t.ny = std::max(2, n);
+        // (rows past the cylinder count stay empty - a calibration file holds only the rows in use)
+        for (int r = 0; r < kTabMax; ++r) {
+            t.y[r] = r < t.ny ? (float)(r + 1) : 0.0f;
+            for (int k = 0; k < kTabMax; ++k)
+                t.v[r][k] = r < t.ny ? (float)(std::round(2.0 * knockBackgroundLevel(t.x[k], c.knockFreqHz) * 100.0) / 100.0) : 0.0f;
+        }
+    }
+    c.knockThrMode = 0; c.knockNoiseFactor = 2.5f; c.knockRetardProp = 2.0f;
+    c.knockLearn = 0; c.knockLearnRate = 0.3f; c.knockLearnDecay = 0.05f;
+    {
+        Table2D& t = c.knockLearned;
+        t = Table2D{};
+        t.nx = 8; t.ny = 8; t.locked = 0;
+        for (int i = 0; i < 8; ++i) {
+            t.x[i] = (float)(std::round((500.0 + (top - 500.0) * i / 7.0) / 50.0) * 50.0);
+            t.y[i] = (float)std::round(20.0 + (mapTop - 20.0) * i / 7.0);
+        }
+    }
+    c.knockMinNoise = (float)(std::round(0.3 * knockBackgroundLevel(2000.0, c.knockFreqHz) * 1000.0) / 1000.0);
     // ---- knock control
     c.knockControl = 1; c.knockThreshold = 1.0f; c.knockRetardStep = 1.5f; c.knockMaxRetard = 10; c.knockRecover = 1.0f;
     c.knockMinRpm = 1200;

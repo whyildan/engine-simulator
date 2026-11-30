@@ -186,6 +186,14 @@ warning lamps) and a 12-section navigation in the style of ECU software:
   needle, main jet each over their part of the travel - Mikuni). Fixed jets run richer in thin air (altitude, heat);
   carburettor icing in cold humid air at part throttle (carb heat clears it); hot soak percolation floods a hot
   restart; fuel sloshing off the jets under hard acceleration.
+- **Knock control as a standalone ECU does it**: the end gas that autoignites makes the chamber ring at its acoustic
+  modes (Draper; ~900 / (pi r) Hz); the block carries it to piezo knock sensors (weaker from far cylinders) together
+  with the engine's own noise (valve seating, broadband - rising steeply with rpm). The ECU's knock chip band-passes
+  it at its knock frequency, applies a gain per cylinder and averages it over an angle window after each cylinder's
+  firing TDC: one knock level per combustion, against a threshold table over rpm x cylinder or the background it
+  learns. Retard steps grow with how far the level went over; optional knock learning per rpm x MAP; a silent sensor
+  is caught and runs a safety retard. Knock scope: the raw and filtered signal with the window, levels vs threshold,
+  levels over rpm.
 - **Crankcase ventilation and EVAP**: gas leaks past the rings (blow-by, more with worn or broken rings) into a
   crankcase at the oil temperature; a PCV valve meters it into the manifold (little at idle vacuum, most at light load,
   shut under boost - then it leaves through the breather), or a breather / road draft tube. Faults: PCV valve stuck
@@ -339,6 +347,7 @@ build/Release/fuel_drain_test.exe    # running out of fuel: EFI, carburettor and
 build/Release/vibration_test.exe     # engine vibration: a V-twin shakes, a V12 / straight six stays smooth, an I4's secondary grows with revs
 build/Release/fuel_model_test.exe    # fuel model: charge heating + the ECU's estimate, hot day, big injectors' short pulses, injection timing by pulse end
 build/Release/carb_test.exe          # carburettors: float head / air bleed / altitude, power valve, staging (progressive, vacuum, mechanical), CV, slide circuits, icing, percolation, slosh
+build/Release/knock_test.exe         # knock ringing at the bore's mode, background vs rpm, signal-to-noise and a wrong filter, cylinder path / gain, per-cylinder retard, learned background, silent sensor, knock learning
 build/Release/evap_pcv_test.exe      # blow-by vs DieselNet's yardstick, ring wear, PCV / breather / boost, cracked PCV hose (MAF vs speed density), purge + vapour learning, refuelling vapour, fuel in the oil
 ```
 
@@ -453,6 +462,7 @@ python tools/analyze_wav.py brap.wav 0 8 900       # level + spectral peaks (eng
 - [x] Package 5 — two-stroke engines (crankcase scavenging through a reed valve, piston-controlled ports, measured-cylinder scavenging, 1D gas-dynamic expansion chamber, four-stroking)
 - [x] Package 5 follow-up — 1D intake tract, power valve, piston-port / disc-valve inlets, premix oil, squish, measured pipe dimensions, twin / triple / EFI presets
 - [x] Package E1 — carburettor types (fixed venturi, progressive, vacuum / mechanical secondaries, side-draft, CV, slide) and their circuits, icing, percolation
+- [x] Package S3 — standalone-style knock control: knock sensor signal (chamber modes, block noise), interface chip (band-pass, gain per cylinder, angle window), threshold table / learned background, knock learning, sensor diagnosis, knock scope
 - [x] Package S7 — blow-by past the rings, crankcase ventilation (PCV valve, breather, road draft tube) with faults, fuel in the oil, EVAP canister and ECU purge control with vapour learning
 
 ## Acknowledgements

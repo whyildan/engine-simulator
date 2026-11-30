@@ -266,6 +266,7 @@ void App::workArea() {
         splitNext("##dash_right");
         if (ImGui::BeginTabBar("dashtabs")) {
             if (ImGui::BeginTabItem("Scope")) { panelScope(); ImGui::EndTabItem(); }
+            if (!isDiesel(p_) && ImGui::BeginTabItem("Knock scope", nullptr, tabJump("kscope"))) { panelKnockScope(); ImGui::EndTabItem(); }
             if (ImGui::BeginTabItem("Engine view", nullptr, tabJump("engview"))) { panelEngineView(); ImGui::EndTabItem(); }
             ImGui::EndTabBar();
         }

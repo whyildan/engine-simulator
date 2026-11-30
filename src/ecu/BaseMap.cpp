@@ -219,6 +219,7 @@ static uint64_t engineKey(const EngineParams& in) {
     p.coldStart = 0;
     p.refuelRequest = 0; p.refuelType = 0; p.refuelLitres = 0; p.drainRequest = 0;
     p.oilFuelRequest = 0; p.oilFuel_pct = 0; p.canisterRequest = 0; p.canisterLoad_pct = 0;   // (bench state, S7)
+    p.knockScopeCyl = 0;   // (UI: the knock scope's cylinder)
     std::memset(&p.cal.veMap.v, 0, sizeof(p.cal.veMap.v)); std::memset(&p.cal.veTps.v, 0, sizeof(p.cal.veTps.v));
     p.cal.veMap.locked = p.cal.veTps.locked = 0; p.cal.autoTune = 0; p.cal.closedLoop = 0;
     // Phase 3 control settings (trims, knock, idle, boost control, protection) do not change the measured air

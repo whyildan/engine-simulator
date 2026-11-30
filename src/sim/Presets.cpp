@@ -101,6 +101,7 @@ static EngineParams base() {
     // bench: clean oil, canister 30 % loaded (chosen: a car that has stood a day or two)
     p.ringWear = 0; p.pcvType = 1; p.pcvFault = 0; p.canister_L = 0; p.evapFault = 0;
     p.oilFuelRequest = 0; p.oilFuel_pct = 0; p.canisterRequest = 0; p.canisterLoad_pct = 30;
+    p.knockSensors = -1; p.knockScopeCyl = 0;   // (S3: knock sensors by layout)
     p.listener = ListenerPos::Tailpipe; p.volume = 1.0f; p.oversample = 2;
     p.dynoMode = DynoMode::Off; p.dynoHoldRpm = 3000;
     p.sweepStartRpm = 1500; p.sweepEndRpm = 7000; p.sweepRate = 600;

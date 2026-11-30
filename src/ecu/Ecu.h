@@ -109,6 +109,12 @@ public:
     int ltftSeq = 0;                         // bumps when the learned LTFT table changed
     double knockRetard[kMaxCyl] = {};        // deg
     int knockEvents = 0;
+    // S3: each cylinder's last knock level, the threshold it was held against, the background the ECU has learned,
+    // the learned retard in use, a knock sensor taken as failed (too quiet)
+    double knockLevel[kMaxCyl] = {}, knockThrNow[kMaxCyl] = {}, knockNoise[kMaxCyl] = {};
+    double knockLearnNow = 0;
+    int knockLearnSeq = 0;                   // bumps when the learned knock retard table changed
+    bool knockSensorFault = false;
     double boostTargetBar = 0, boostBar = 0; // gauge
     bool overboostCut = false, boostCut = false;
     double idleTargetNow = 800;
@@ -173,6 +179,10 @@ private:
     bool capLimiter_ = false;
     int knockSeqSeen_[kMaxCyl] = {};
     bool knockSeqInit_ = false;
+    double noiseEst_[kMaxCyl][kTabMax] = {};   // learned background per cylinder per threshold-table rpm column
+    int noiseN_[kMaxCyl][kTabMax] = {};
+    double quietSum_ = 0, quietT_ = 0, cleanT_ = 0, knockSeqT_ = 0;
+    int quietN_ = 0;
     double boostI_ = 0, boostRate_ = 0, prevBoost_ = 0, overboostT_ = 0;
     double protTimer_[kProtCount] = {};
     bool protActive_[kProtCount] = {};

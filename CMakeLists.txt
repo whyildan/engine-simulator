@@ -56,6 +56,7 @@ add_library(enginesim_core STATIC
   src/sim/Intake.cpp
   src/sim/Carburetor.cpp
   src/sim/Breathing.cpp
+  src/sim/KnockSensor.cpp
   src/sim/Cylinder.cpp
   src/sim/Engine.cpp
   src/sim/Dyno.cpp
@@ -319,3 +320,5 @@ add_executable(carb_test tests/carb_test.cpp)
 target_link_libraries(carb_test PRIVATE enginesim_core)
 add_executable(evap_pcv_test tests/evap_pcv_test.cpp)
 target_link_libraries(evap_pcv_test PRIVATE enginesim_core)
+add_executable(knock_test tests/knock_test.cpp)
+target_link_libraries(knock_test PRIVATE enginesim_core)

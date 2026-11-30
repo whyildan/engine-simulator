@@ -106,6 +106,21 @@ struct Telemetry {
     // Phase 3: trims, knock control, boost control, idle / throttle, protection
     Table2D calLtft{};
     int ltftSeq = -1;
+    Table2D calKnockLearned{};   // S3: the ECU's learned knock retard table (copied when it changes)
+    // S3 knock sensing: per cylinder the last level, the threshold it met, the learned background, the knock index the
+    // physics gave (the truth the sensor tries to see) and its sensor's path gain; the learned retard in use, a sensor
+    // taken as failed; the knock scope (selected cylinder, per crank degree: raw / filtered peak volts, window) and the
+    // last levels with their rpm
+    float knockLevel[kMaxCyl] = {}, knockThr[kMaxCyl] = {}, knockNoise[kMaxCyl] = {}, knockIdx[kMaxCyl] = {}, knockPath[kMaxCyl] = {};
+    int knockSensorOf[kMaxCyl] = {};
+    float knockLearnNow = 0;
+    bool knockSensorFault = false;
+    int knockSensors = 0;
+    float knockScopeRaw[KnockSystem::kScope] = {}, knockScopeFilt[KnockSystem::kScope] = {};
+    unsigned char knockScopeWin[KnockSystem::kScope] = {};
+    float knockHistLevel[KnockSystem::kHist] = {}, knockHistRpm[KnockSystem::kHist] = {};
+    unsigned char knockHistCyl[KnockSystem::kHist] = {};
+    int knockLearnSeq = -1;
     float ecuStft = 0, ecuLtft = 0;
     float knockRetard[kMaxCyl] = {};
     int knockEvents = 0;
