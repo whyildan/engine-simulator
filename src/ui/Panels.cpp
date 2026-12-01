@@ -5,6 +5,7 @@
 #include "sim/Breathing.h"
 #include "sim/Scavenge.h"
 #include "ui/App.h"
+#include "sim/Auxiliary.h"
 #include "sim/Thermal.h"
 #include "ui/Widgets.h"
 #include "imgui.h"
@@ -86,9 +87,34 @@ void App::panelDashboard() {
     Lamp("Limiter", tel_.limiter, rgba(1.0f, 0.2f, 0.2f));
     ImGui::SameLine();
     Lamp("Knock", tel_.knock > 1.0f, rgba(1.0f, 0.5f, 0.1f));
+    // S4: shift light (5 stages: green, green, amber, amber, red; all flash at the shift point) and the auxiliaries
+    if (p_.cal.shiftLight) {
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        const ImVec2 o = ImGui::GetCursorScreenPos();
+        const float r = 7.0f;
+        const bool blink = tel_.shiftFlash && std::fmod(ImGui::GetTime(), 0.2) < 0.1;
+        const ImU32 on[5] = {rgba(0.2f, 0.9f, 0.3f), rgba(0.2f, 0.9f, 0.3f), rgba(1.0f, 0.6f, 0.1f), rgba(1.0f, 0.6f, 0.1f), rgba(1.0f, 0.2f, 0.2f)};
+        for (int i = 0; i < 5; ++i) {
+            const bool lit = tel_.shiftFlash ? blink : tel_.shiftStage > i;
+            dl->AddCircleFilled(ImVec2(o.x + r + i * (2.6f * r), o.y + r), r, lit ? on[i] : rgba(0.18f, 0.18f, 0.2f));
+        }
+        ImGui::Dummy(ImVec2(5 * 2.6f * r, 2 * r + 2));
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Shift light: %.0f rpm in this gear (ECU > Engine Control > Aux outputs)", tel_.shiftRpm);
+    }
+    {
+        char fb[32];
+        std::snprintf(fb, sizeof(fb), "Fan %.0f%%", tel_.fanDuty * 100.0f);
+        Lamp(fb, tel_.fanDuty > 0.02f, rgba(0.3f, 0.7f, 1.0f));
+        if (p_.acFitted) { ImGui::SameLine(); Lamp("A/C", tel_.acClutch, rgba(0.3f, 0.8f, 1.0f)); }
+        if (p_.cal.pitLimiter) { ImGui::SameLine(); Lamp("Pit", tel_.pitActive, rgba(1.0f, 0.8f, 0.1f)); }
+        if (p_.wmiFitted) { ImGui::SameLine(); Lamp("WMI", tel_.wmiDuty > 0.0f, rgba(0.4f, 0.6f, 1.0f)); }
+        if (p_.icSprayFitted) { ImGui::SameLine(); Lamp("Spray", tel_.spray, rgba(0.4f, 0.9f, 1.0f)); }
+    }
     ImGui::Spacing();
     ImGui::TextDisabled("W/Up: gas  Space: WOT  1-9,0: fixed");
     ImGui::TextDisabled("S: crank  I: ignition  D: dyno  L: listener");
+    if (p_.acFitted || p_.cal.pitLimiter || p_.icSprayFitted)
+        ImGui::TextDisabled("%s%s%s", p_.acFitted ? "A: A/C  " : "", p_.cal.pitLimiter ? "P: pit limiter  " : "", p_.icSprayFitted ? "K: IC spray (hold)" : "");
     if (p_.vehicle) {
         ImGui::TextDisabled("E/Q: gear up/down  C: clutch  B/Down: brake");
         // big gear indicator
@@ -2188,6 +2214,40 @@ void App::panelComponents() {
         ImGui::TextDisabled("%s", cb);
     }
     Meter("Oil now", tel_.oilC, 0, 150, "%.0f C", tel_.oilC > 130 ? rgba(1, 0.3f, 0.2f) : rgba(0.9f, 0.75f, 0.3f));
+    // ---- S4: electrical and the kits the ECU drives (Engine Control > Aux outputs)
+    ImGui::SeparatorText("Electrical and accessories");
+    SliderF("Alternator", &p_.altAmps, 40, 250, "%.0f A",
+            "Rated current at 14 V; about half of it at idle. Electrical loads beyond it come out of the battery (the voltage\n"
+            "sags). Every watt it gives is crank torque: power / (0.55 x crank speed).");
+    {
+        float fw = p_.fanW;
+        if (SliderF("Radiator fan(s)", &fw, 0, 1200, fw < 1.0f ? "auto" : "%.0f W",
+                    "Electrical power at full speed (0 = by engine size: 120 W + 90 W per litre)."))
+            p_.fanW = fw;
+        ImGui::SameLine(); ImGui::TextDisabled("%.0f W", fanRatedW(p_));
+    }
+    Check("A/C compressor", &p_.acFitted);
+    Help("A belt-driven A/C compressor: up to 14 N m at the crank with the clutch in, its condenser heats the radiator's\n"
+         "air. Switch it with A (or Engine Control > Aux outputs).");
+    if (!isDiesel(p_)) {
+        Check("Water / methanol kit", &p_.wmiFitted);
+        if (p_.wmiFitted) {
+            SliderF("WMI tank", &p_.wmiTankL, 0.5f, 20, "%.1f L");
+            SliderF("Methanol share", &p_.wmiMethPct, 0, 100, "%.0f %%", "By volume. Above 50 % is a fire risk (AEM: never above 50 %).");
+            float nz = p_.wmiNozzleCcMin;
+            if (SliderF("Nozzle", &nz, 0, 1500, nz < 1.0f ? "auto" : "%.0f cc/min", "Flow at the pump pressure with no boost (0 = 20 % of the rated fuel flow)."))
+                p_.wmiNozzleCcMin = nz;
+            ImGui::SameLine(); ImGui::TextDisabled("%.0f cc/min", wmiNozzleCcMin(p_));
+            SliderF("WMI pump pressure", &p_.wmiPumpBar, 5, 20, "%.1f bar", "The nozzle sprays against the boost: flow ~ sqrt(pump - boost).");
+        }
+    }
+    if (isBoosted(p_) && p_.intercooler) {
+        Check("Intercooler water spray", &p_.icSprayFitted);
+        if (p_.icSprayFitted) {
+            SliderF("Spray tank", &p_.icSprayTankL, 0.5f, 10, "%.1f L");
+            SliderF("Spray flow", &p_.icSprayLmin, 0.1f, 2.0f, "%.2f L/min");
+        }
+    }
     std::snprintf(b, sizeof(b), "%+.1f kPa at 1500 rpm, %+.1f kPa at the limiter (vs standard parts)",
                   m.extraFmep(p_, 1500, 2 * p_.stroke_mm * 1e-3 * 1500 / 60, equivalentDisplacementL(p_) * 5e-4) * 1e-3,
                   m.extraFmep(p_, lim, 2 * p_.stroke_mm * 1e-3 * lim / 60, equivalentDisplacementL(p_) * 5e-4) * 1e-3);

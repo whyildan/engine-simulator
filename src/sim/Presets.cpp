@@ -137,6 +137,10 @@ static EngineParams base() {
     p.gear = 0; p.clutchPedal = 0; p.brake = 0; p.grade_pct = 0;
     p.nitrous = 0; p.n2oShotHp = 100; p.n2oWet = 1; p.n2oBottleKg = 4.5f; p.n2oRefill = 0;   // 10 lb bottle
     p.n2oArm = 0; p.transbrake = 0; p.rollingAlsButton = 0;
+    // auxiliary hardware (S4): a 90 A alternator, fans by size, no A/C / water-methanol / spray fitted
+    p.altAmps = 90; p.fanW = 0; p.acFitted = 0; p.acSwitch = 0;
+    p.wmiFitted = 0; p.wmiTankL = 3; p.wmiMethPct = 50; p.wmiNozzleCcMin = 0; p.wmiPumpBar = 10; p.wmiRefill = 0;
+    p.icSprayFitted = 0; p.icSprayTankL = 2; p.icSprayLmin = 0.5f; p.icSprayButton = 0; p.icSprayRefill = 0; p.pitButton = 0;
     p.exhaustRasp = 0.3f; p.exhaustPunch = 0.4f; p.exhaustSteep = 0.0f;
     p.soundStyle = 0; p.pressureMix = 0.5f; p.smoothHz = 4500.0f; p.environment = Environment::OpenRoad; p.reverbMix = 0.35f;
     p.irChoice = 1; p.irMix = 0.7f; p.imperfection = 0.6f;

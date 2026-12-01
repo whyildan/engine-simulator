@@ -90,7 +90,7 @@ struct FmPipe {
 };
 enum CompKind { CkFilter, CkCompressor, CkBlower, CkIntercooler, CkBov, CkThrottle, CkCarb, CkPlenum, CkAirbox, CkHead, CkHeader,
                 CkTurbine, CkWastegate, CkCat, CkMuffler, CkTail, CkEgrValve, CkEgrCooler, CkReed, CkCrankcase, CkChamber, CkInjPump,
-                CkSeqValve, CkPcv, CkCanister };   // (S7: the PCV valve, the EVAP canister + purge valve)   // (CkSeqValve: a sequential pair's control valve - unit 1 exhaust, 2 intake)
+                CkSeqValve, CkPcv, CkCanister, CkWmi };   // (S7: the PCV valve, the EVAP canister + purge valve)   // (CkSeqValve: a sequential pair's control valve - unit 1 exhaust, 2 intake)
 struct FmComp {
     int kind = 0, part = -1;   // FlowPart for the health colour (-1: none)
     Pt c;                       // centre
@@ -235,6 +235,11 @@ FmLayout buildLayout(const EngineParams& p) {
         }
     } else {
         pipe(Pt{L.uF, vIn}, Pt{thrEnd, vIn}, L.itb ? kFlowThrottle : kFlowInlet, NpAmb, NtAmb, thr * 1.1f, L.itb ? "Air box inlet" : "Intake duct");
+    }
+    // S4: the water / methanol tank and nozzle over the charge pipe, just before the throttle
+    if (p.wmiFitted && !L.diesel) {
+        const float uW = L.boosted && L.ic ? (L.uIC + thrEnd) * 0.5f : (L.uF + thrEnd) * 0.5f;
+        comp(CkWmi, -1, Pt{uW, vIn - 0.075f}, 1.3f, 2.0f, "Water / methanol", App::kEngineControl, "aux", 1);
     }
     if (!L.itb) {
         pipe(Pt{L.uThr, vIn}, Pt{plL, vIn}, kFlowThrottle, NpPlenum, NtPlenum, thr, L.diesel ? "Charge pipe -> plenum" : "Throttle -> plenum");
@@ -659,7 +664,19 @@ void App::panelFlowMap() {
         case CkIntercooler:
             card(a, b, 2, edge, bw, lv > kHealthOk ? fill : rgba(0.30f, 0.55f, 0.95f, 0.06f));
             for (float x = a.x + 4; x < b.x - 2; x += 4) dl->AddLine(ImVec2(x, a.y + 3), ImVec2(x, b.y - 3), kDim, 1.0f);
+            if (p.icSprayFitted && tel_.spray)   // (S4: water spraying on the core)
+                for (int i = 0; i < 5; ++i) dl->AddCircleFilled(ImVec2(a.x + (b.x - a.x) * (0.15f + 0.175f * i), a.y - 3.0f - 2.0f * (i % 2)), 1.6f, rgba(0.45f, 0.75f, 1.0f), 6);
             break;
+        case CkWmi: {        // the tank filled as far as it is, the nozzle spraying into the pipe below while it flows
+            const float lvl = p.wmiTankL > 0 ? clampv(tel_.wmiLevelL / p.wmiTankL, 0.0f, 1.0f) : 0.0f;
+            card(a, b, 3, kDim, bw, rgba(0.12f, 0.12f, 0.14f));
+            const float h = (b.y - a.y - 6) * lvl;
+            dl->AddRectFilled(ImVec2(a.x + 3, b.y - 3 - h), ImVec2(b.x - 3, b.y - 3), rgba(0.30f, 0.55f, 0.95f, 0.8f), 2);
+            if (tel_.wmiCcMin > 1.0f)
+                for (int i = 0; i < 4; ++i) dl->AddCircleFilled(ImVec2(c.x + (i - 1.5f) * 3.0f, b.y + 4.0f + 3.0f * (i % 2)), 1.5f, rgba(0.45f, 0.75f, 1.0f), 6);
+            if (tel_.wmiFlowPct < 60.0f && tel_.wmiDuty > 0.2f) dl->AddCircle(c, R * 1.25f, levelCol(kHealthWarn), 20, 1.5f);
+            break;
+        }
         case CkBov: {
             const ImVec2 t0(c.x, a.y), t1(a.x, b.y), t2(b.x, b.y);
             dl->AddTriangleFilled(t0, t1, t2, tel_.bovOpen ? levelCol(kHealthOk, 0.5f) : fill);
@@ -941,6 +958,7 @@ void App::panelFlowMap() {
             if (k.kind == CkEgrCooler) { std::snprintf(vb, sizeof(vb), "out %.0f C", tel_.egrGasC); val = vb; }
             if (k.kind == CkPcv) { std::snprintf(vb, sizeof(vb), "%.2f g/s", tel_.pcvGs); val = vb; }
             if (k.kind == CkCanister) { std::snprintf(vb, sizeof(vb), "%.0f %%  purge %.0f %%", tel_.canisterPct, tel_.purgeDuty * 100); val = vb; }
+            if (k.kind == CkWmi) { std::snprintf(vb, sizeof(vb), "%.1f L  %.0f cc/min", tel_.wmiLevelL, tel_.wmiCcMin); val = vb; }
             if (k.kind == CkReed) { std::snprintf(vb, sizeof(vb), "%.0f %% open", tel_.tsReed * 100); val = vb; }
             if (k.kind == CkCrankcase) { std::snprintf(vb, sizeof(vb), "%.0f kPa", tel_.tsCrankcaseKPa); val = vb; }
             if (k.kind == CkChamber) { std::snprintf(vb, sizeof(vb), "tuned %.0f rpm", p.tsPipeRpm); val = vb; }
@@ -1112,6 +1130,12 @@ void App::panelFlowMap() {
         case CkIntercooler:
             ImGui::Text("In %.0f C -> out %.0f C   core %.0f C", f.tCompOut - 273.15, f.tCharge - 273.15, tel_.icCoreC);
             ImGui::Text("Cooling air %.0f km/h", tel_.coolAirKmh);
+            if (p.icSprayFitted) ImGui::Text("Water spray %s   tank %.2f L   evaporation %.1f kW", tel_.spray ? "ON" : "off", tel_.sprayLevelL, tel_.sprayKw);
+            break;
+        case CkWmi:
+            ImGui::Text("Duty %.0f %%   %.0f of %.0f cc/min (%.0f %%)   tank %.2f L", tel_.wmiDuty * 100, tel_.wmiCcMin, tel_.wmiExpectCcMin, tel_.wmiFlowPct, tel_.wmiLevelL);
+            ImGui::Text("Port charge cooled %.1f K   %.0f %% methanol", tel_.wmiCoolK, p.wmiMethPct);
+            ImGui::TextDisabled("Duty table: ECU > Engine Control > Aux outputs");
             break;
         case CkBov: ImGui::Text("%s", tel_.bovOpen ? "Open: venting the charge" : "Closed"); flowLine("Vent", kFlowBov); break;
         case CkThrottle: case CkCarb:

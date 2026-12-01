@@ -20,6 +20,12 @@ struct DigitalInputs {
     bool crankSync = true;      // trigger decoder: crank angle known (a gap / the cam tooth has passed)
     bool camSync = true;        // cycle phase known (cam tooth seen): sequential injection possible
     int misfireCount = 0;       // crank-speed misfire detection: running count of detected misfires
+    // S4
+    bool keyOn = true;          // ECU powered (ignition switch)
+    bool acRequest = false;     // A/C switch (with a compressor fitted)
+    bool pitButton = false;     // pit lane limiter switch
+    bool sprayButton = false;   // intercooler spray button
+    double wmiFlowPct = 100;    // water / methanol flow sensor: % of the flow the duty should give
 };
 
 struct SensorTruth {

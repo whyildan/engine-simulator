@@ -43,6 +43,7 @@ Engine::Engine(const EngineParams& p, double fs) : p_(p), fs_(fs) {
     breath.reset(p_, ratedDisplacementL(p_));
     breathSetup();
     knock.setup(p_, nPorts_, geom_.boreEq * 1e3, fs);
+    aux.setup(p_);
     pvPos_ = twoStroke_ && p_.tsPowerValve ? 0.0 : 1.0;
     exhaust.build(p_, phase_, fs);
     boost.init(p_, fs);
@@ -348,7 +349,8 @@ void Engine::fuelStep(double dt, double fuelKgs, double rpm) {
         const double usedLh = usedL / std::max(1e-6, dt) * 3600.0;
         double share = 0.7;                                                  // hot soak
         if (carb) share = 0.45 / (1.0 + usedLh / 15.0) + 0.1;               // the bowl on the manifold, refilled cold
-        else if (pumpOn) share = returnless ? 0.55 / (1.0 + usedLh / 25.0) + 0.05 : 0.22;
+        else if (pumpOn) share = returnless ? 0.55 / (1.0 + usedLh / 25.0) + 0.05
+                                            : 0.22 + 0.25 * (1.0 - clampv(ecu.cal().pumpMode ? aux.pumpSpeed : 1.0, 0.0, 1.0));   // (S4: a slowed pump returns less: hotter)
         fuelTempC_ += (amb + share * rise - fuelTempC_) * std::min(1.0, dt / 90.0);
     }
     const double lineL = 1.0;
@@ -375,8 +377,16 @@ void Engine::ecuTick(double h, double pedal, double rpm) {
         fuelKgs = on ? std::max(0.0, mg) * prime_ * 1e-6 * (double)cyls_.size() * rpm / 60.0 / revsPerFiring(p_) : 0.0;
     }
     fuelFlowKgs_ = fuelKgs;
-    elec.step(h, rpm, p_.ignition != 0, p_.starter != 0);
-    rail.step(h, fuelKgs / fuel_.density * 3600.0, (mapPa - kPatm) / 1e5, p_.ignition != 0, p_, pickup_);
+    // S4: refills of the water / methanol and spray tanks (UI counters)
+    if (p_.wmiRefill != wmiRefillSeen_) { wmiRefillSeen_ = p_.wmiRefill; aux.wmiLevelL = p_.wmiTankL; }
+    if (p_.icSprayRefill != sprayRefillSeen_) { sprayRefillSeen_ = p_.icSprayRefill; aux.sprayLevelL = p_.icSprayTankL; }
+    elec.step(h, rpm, p_.ignition != 0, p_.starter != 0, aux.demandW, aux.altMaxW);
+    {
+        // the pump's speed: relay (full) or the ECU's PWM; closed loop on the pressure sensor = no regulator (S4)
+        const int pm = ecu.cal().pumpMode;
+        rail.step(h, fuelKgs / fuel_.density * 3600.0, (mapPa - kPatm) / 1e5, p_.ignition != 0, p_, pickup_,
+                  pm == 0 ? 1.0 : aux.pumpSpeed, pm != 2);
+    }
     fuelStep(h, fuelKgs, rpm);
     // power valve: a servo lifts it with engine speed (Yamaha's YPVS: the CDI drives a servo motor) - linear from
     // tsPvRpmLow to tsPvRpmHigh, first-order with a 0.12 s time constant (chosen; Blair's 125: fully lifted by 9500)
@@ -399,9 +409,12 @@ void Engine::ecuTick(double h, double pedal, double rpm) {
     ti.speedMs = coolingAirMs();
     ti.rpm = rpm;
     ti.ambientC = p_.ambientTemp_C;
+    ti.fanCmd = ecu.cmd.fanDuty;          // (S4: the ECU's fan, or -1 for the radiator's thermal switch)
+    ti.condenserW = aux.condenserW;
     thermalIn = ti;
     thermal.step(h, ti, p_);
     boost.setCoolingAir(coolingAirMs());
+    boost.setSpray(aux.sprayKgs, wetBulbC(p_.ambientTemp_C, p_.humidity_pct) + 273.15);
     updateValveDynamics(rpm);
     intake.setInletTemp(thermal.iatC + 273.15);
     intake.setColdWalls(thermal.coldFactor());
@@ -470,8 +483,21 @@ void Engine::ecuTick(double h, double pedal, double rpm) {
     t.in.shift = shifting_;
     t.in.misfireCount = misfires;
     t.in.wheelKmh = wheelSpeed_ * 3.6;
+    t.in.keyOn = p_.ignition != 0;
+    t.in.acRequest = p_.acFitted && p_.acSwitch;
+    t.in.pitButton = p_.pitButton != 0;
+    t.in.sprayButton = p_.icSprayButton != 0;
+    t.in.wmiFlowPct = aux.wmiFlowPct;
     sensors.update(h, t, p_);
     ecu.update(h, sensors.r, p_.starter != 0);
+    {   // S4: the auxiliaries follow the ECU's outputs
+        AuxCommands ac;
+        ac.fanDuty = thermal.fanDuty; ac.pumpDuty = ecu.cmd.pumpDuty; ac.acClutch = ecu.cmd.acClutch;
+        ac.acBlower = p_.ignition && p_.acSwitch; ac.wmiDuty = ecu.cmd.wmiDuty; ac.spray = ecu.cmd.icSpray;
+        const double chargeP = isBoosted(p_) ? intake.chargeNode().p() : ambientPressurePa(p_);
+        aux.step(h, ac, p_, rpm, elec.volts, thermal.fanDuty, (chargeP - ambientPressurePa(p_)) / 1e5, std::max(0.0, intake.airFlow()),
+                 p_.ignition != 0);
+    }
     intake.setIac(ecu.cmd.iac);
     // asynchronous tip-in pulses
     if (p_.fuelSystem == FuelSystem::EFI && p_.ignition && !fuelCutNow_) {
@@ -502,7 +528,15 @@ void Engine::nitrousStep(double dt) {
         coolTarget = 250.0 * n2oFlow / (air + n2oFlow);
     }
     n2oCool_ += (coolTarget - n2oCool_) * std::min(1.0, dt / 0.15);
-    if (n2oCool_ > 1e-3 || coolTarget > 0) intake.setPortCooling(n2oCool_);
+    // S4: water / methanol into the ports - methanol as fuel (its petrol-equivalent share), the water and the rest of the
+    // methanol as inert vapour; their evaporation cools the port charge together with the nitrous
+    if (aux.wmiWaterKgs + aux.wmiMethKgs > 0.0) {
+        const double fuel = kMethFuelEquiv * aux.wmiMethKgs * dt / nPorts_;
+        const double inert = (aux.wmiWaterKgs + (1.0 - kMethFuelEquiv) * aux.wmiMethKgs) * dt / nPorts_;
+        for (int i = 0; i < nPorts_; ++i) intake.addPortGas(i, fuel, inert);
+    }
+    const double cool = n2oCool_ + aux.wmiCoolK;
+    if (cool > 1e-3 || coolTarget > 0 || aux.wmiCoolK > 0) intake.setPortCooling(cool);
 }
 
 // injection event of a port: the ECU decides the pulse, the injector delivers what physics allows
@@ -1718,6 +1752,9 @@ void Engine::step(double dt, double pedal, double loadTorque, bool signedLoad) {
     double tFric = (fmepAll * perRev / (2.0 * kPi) + accessory) * std::tanh(omega_ / 3.0);
     if (failure) tFric += 600.0 * std::tanh(omega_ / 3.0);     // broken parts: the engine locks up
     lastFricW_ = tFric * omega_;
+    // (S4: alternator for the extra loads, A/C compressor - not engine heat; a two-stroke bike engine has a flywheel magneto
+    //  and no belt, as with the accessory drag above)
+    if (!twoStroke_) tFric += aux.torque() * std::tanh(omega_ / 3.0);
     double tStarter = 0;
     if (p_.starter) {
         double tmax = 60.0 + 200.0 * geom_.Vd * 1000.0 + 15.0 * nPorts_;

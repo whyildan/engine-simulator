@@ -120,6 +120,20 @@ struct Telemetry {
     unsigned char knockScopeWin[KnockSystem::kScope] = {};
     float knockHistLevel[KnockSystem::kHist] = {}, knockHistRpm[KnockSystem::kHist] = {};
     unsigned char knockHistCyl[KnockSystem::kHist] = {};
+    // S4 auxiliary outputs: fan duty / power, electrical load beyond the base / alternator limit / its crank torque, fuel
+    // pump duty / speed / power, pressure across the injectors; A/C clutch / compressor power / torque / condenser heat /
+    // idle-up active; water / methanol duty / flow / expected / tank / flow %; spray on / tank / heat; shift light;
+    // pit limiter
+    float fanDuty = 0, fanW = 0, elecExtraW = 0, altMaxW = 0, altW = 0, altTorque = 0;
+    float pumpDuty = 1, pumpSpeed = 1, pumpW = 0, fuelDeltaBar = 0;
+    bool acClutch = false, acRequest = false;
+    float acKw = 0, acTorque = 0, condenserKw = 0, acIdleUp = 0;
+    float wmiDuty = 0, wmiCcMin = 0, wmiExpectCcMin = 0, wmiLevelL = 0, wmiFlowPct = 100, wmiCoolK = 0;
+    bool spray = false;
+    float sprayLevelL = 0, sprayKw = 0;
+    int shiftStage = 0;
+    bool shiftFlash = false, pitActive = false;
+    float shiftRpm = 0;
     int knockLearnSeq = -1;
     float ecuStft = 0, ecuLtft = 0;
     float knockRetard[kMaxCyl] = {};

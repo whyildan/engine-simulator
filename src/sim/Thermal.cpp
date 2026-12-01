@@ -1,4 +1,5 @@
 #include "sim/Thermal.h"
+#include "sim/Auxiliary.h"
 #include "core/MathUtil.h"
 #include <algorithm>
 #include <cmath>
@@ -54,7 +55,10 @@ void ThermalModel::step(double dt, const ThermalInputs& in, const EngineParams& 
     // thermostat opens 86..96 C; electric fan above 98 C (off below 93)
     thermostat = std::max(0.02, smoothstep(86.0, 96.0, coolantC));
     if (coolantC > 98) fan = true; else if (coolantC < 93) fan = false;
-    const double air = std::min(2.0, 0.25 + in.speedMs / 30.0 + (fan ? 0.6 : 0.0));
+    // S4: the ECU drives the fan (on / off or PWM) - its duty instead of the radiator's switch; airflow with the duty
+    fanDuty = in.fanCmd >= 0.0 ? clampv(in.fanCmd, 0.0, 1.0) : (fan ? 1.0 : 0.0);
+    if (in.fanCmd >= 0.0) fan = fanDuty > 0.02;
+    const double air = std::min(2.0, 0.25 + in.speedMs / 30.0 + 0.6 * fanDuty);
     const double pump = clampv((double)p.comp.waterPumpCapacity, 0.3, 3.0);
     const double circ = (pump / (pump + 0.3)) * 1.3 * (0.4 + 0.6 * smoothstep(500.0, 3000.0, in.rpm));
     // Radiator: sized, as a car's is, for the heat at rated output - with the fan on and 50 km/h of air (the dyno
@@ -64,7 +68,10 @@ void ThermalModel::step(double dt, const ThermalInputs& in, const EngineParams& 
     // (radiatorSize).
     const double uaBase = 0.27 * rated / (75.0 * 1.31 * 1.0);
     const double uaRad = uaBase * clampv((double)p.comp.radiatorSize, 0.5, 2.5) * air * circ * thermostat;
-    radiatorW = uaRad * (coolantC - amb);
+    // S4: the A/C condenser in front of the radiator heats the air it gets (1.5 kg/s of air per unit of the air
+    // factor - chosen: ~0.25 m2 of core at ~5 m/s)
+    const double ambRad = amb + std::max(0.0, in.condenserW) / (1.5 * air * 1005.0);
+    radiatorW = uaRad * (coolantC - ambRad);
     const double uaBlock = 15.0 * std::pow(d, 0.7) * (1.0 + in.speedMs / 20.0);   // block / head to the air
     // oil <-> coolant through the block - the oil 10-20 K over the coolant under load (and an oil-to-water cooler: 2.5x);
     // an air-to-oil cooler in front of the
@@ -84,31 +91,43 @@ void ThermalModel::step(double dt, const ThermalInputs& in, const EngineParams& 
     iatC += (iatTarget - iatC) * (1.0 - std::exp(-dt / 15.0));
 }
 
-void Electrical::step(double dt, double rpm, bool ignition, bool starter) {
+void Electrical::step(double dt, double rpm, bool ignition, bool starter, double demandW, double supplyW) {
     double target;
     if (starter) target = 10.2;                                   // starter motor pulls the battery down
-    else if (!ignition) target = 12.6;
+    else if (!ignition) target = 12.6 - 0.6 * clampv(demandW / 1500.0, 0.0, 1.0);   // (a fan running on)
     else target = 12.4 + (14.2 - 12.4) * smoothstep(400.0, 900.0, rpm);   // alternator charging
+    // S4: more load than the alternator can give - the battery makes up the rest and the voltage falls to it (12.4 V,
+    // lower the bigger the deficit: 0.5 V per kW, chosen)
+    if (!starter && ignition && demandW > supplyW) target = std::min(target, 12.4 - 0.5e-3 * (demandW - supplyW));
     volts += (target - volts) * (1.0 - std::exp(-dt / (starter ? 0.05 : 0.4)));
 }
 
-void FuelRail::step(double dt, double demandLph, double mapGaugeBar, bool pumpOn, const EngineParams& p, double supply) {
+void FuelRail::step(double dt, double demandLph, double mapGaugeBar, bool pumpOn, const EngineParams& p, double supply,
+                    double speed, bool regulated) {
     const ComponentSet& c = p.comp;
     const double base = std::max(0.5, (double)c.fuelPressure_bar);
     // MAP-referenced regulator keeps the pressure across the injector constant; returnless = fixed
     setpointBar = base + (c.fuelRegulator == FuelRegulator::MapReferenced ? mapGaugeBar : 0.0);
     double target, tau = 0.08;
-    if (!pumpOn) target = pressureBar * std::exp(-dt / 20.0);     // bleeds down slowly with the pump off
+    const double s = clampv(speed, 0.0, 1.2);
+    if (!pumpOn || s < 0.05) target = pressureBar * std::exp(-dt / 20.0);   // bleeds down slowly with the pump off
     else if (supply < 0.02) { target = 0.0; tau = 0.4; }          // sucking air: the rail empties through the
                                                                   // injectors / regulator within a second (chosen)
     else {
-        // pump curve: flow falls linearly to zero at its dead-head pressure (2.2 x base); a partly uncovered pickup
-        // gulps air with the fuel - the delivered flow falls with the liquid share
-        const double pmax = 2.2 * base;
+        // pump curve: flow falls linearly to zero at its dead-head pressure (2.2 x base at full speed); a partly
+        // uncovered pickup gulps air with the fuel - the delivered flow falls with the liquid share. S4: a turbine pump
+        // slowed down (PWM) follows the affinity laws: flow ~ speed, dead-head pressure ~ speed^2
+        const double p0 = 2.2 * base, pmax = p0 * s * s;
         const double cap = std::max(10.0, (double)c.fuelPumpLph) * std::min(1.0, supply);
-        const double flowAtSet = cap * (1.0 - setpointBar / pmax) / (1.0 - base / pmax);
-        if (flowAtSet >= demandLph) target = setpointBar;          // regulator bypasses the excess
-        else target = std::max(0.0, pmax * (1.0 - demandLph * (1.0 - base / pmax) / cap));
+        const double q0 = cap / (1.0 - base / p0);                 // flow at zero pressure, full speed
+        auto pressureFor = [&](double flow) { return std::max(0.0, pmax * (1.0 - flow / std::max(1e-6, q0 * s))); };
+        if (!regulated) {
+            target = pressureFor(demandLph + kPumpBleedLph * std::sqrt(std::max(0.0, pressureBar) / base));
+        } else {
+            const double flowAtSet = q0 * s * (1.0 - setpointBar / std::max(1e-6, pmax));
+            if (flowAtSet >= demandLph) target = setpointBar;      // regulator bypasses the excess
+            else target = pressureFor(demandLph);
+        }
     }
     pressureBar += (target - pressureBar) * (1.0 - std::exp(-dt / tau));
 }

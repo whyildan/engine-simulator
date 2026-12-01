@@ -51,6 +51,12 @@ struct ActuatorCommands {
     double egr = 0;               // EGR valve opening 0..1
     // S7
     double purgeDuty = 0;         // EVAP canister purge valve duty 0..1
+    // S4 auxiliary outputs
+    double fanDuty = -1;          // radiator fan 0..1 (-1: not the ECU's - the radiator's thermal switch)
+    double pumpDuty = 1;          // fuel pump 0..1
+    bool acClutch = false;        // A/C compressor clutch
+    double wmiDuty = 0;           // water / methanol pump / solenoid 0..1
+    bool icSpray = false;         // intercooler spray pump
 };
 
 class Ecu {
@@ -132,6 +138,12 @@ public:
     // vapour per gram of that air it has learned, and the fuel it takes off the injectors for it (g/s)
     double purgeRampF = 0, purgeAirEst = 0, purgeConc = 0, purgeFuelEst = 0;
     bool purging = false;
+    // S4: shift light (stage 0..5, flashing at the shift point), the pit lane limiter holding
+    int shiftStage = 0;
+    bool shiftFlash = false;
+    double shiftRpmNow = 0;
+    bool pitActive = false;
+    double acIdleUpNow() const { return acIdleUpNow_; }
     // a latched engine shutdown clears once the engine has stood still; this clears it at once
     void clearProtection();
 
@@ -144,6 +156,9 @@ private:
     void autoTuneStep(double dt, const SensorReadings& s);
     void motorsportStep(double dt, const SensorReadings& s, double rpm, double tpsPct, bool running);
     void purgeStep(double dt, const SensorReadings& s, double rpm);
+    void auxStep(double dt, const SensorReadings& s, double rpm, double tpsPct, bool running);
+    double acCutT_ = 0, acReqT_ = 0, acIdleUpNow_ = 0, auxFf_ = 0, fanRunT_ = 0, lastFan_ = 0, keyOnT_ = 0, pumpI_ = 0, sprayT_ = 0;
+    bool fanLatch_ = false, sprayLock_ = false, pitLatched_ = false;
     double purgeClT_ = 0;         // s in closed loop (purge waits for purgeDelay)
     EngineParams p_{};
     Calibration cal_{}, lastIn_{};

@@ -17,6 +17,9 @@ public:
     void apply(const EngineParams& p) { p_ = p; refreshMaps(); }
     // air speed through the intercooler core (vehicle speed or the dyno cell fan)
     void setCoolingAir(double ms) { coolAir_ = ms; }
+    // intercooler water spray (S4): water on the core (kg/s) and the wet-bulb temperature it can pull the core to (K)
+    void setSpray(double kgs, double wetBulbK) { sprayKgs_ = kgs; wetBulbK_ = wetBulbK; }
+    double sprayW = 0;          // heat the evaporating spray takes from the core (W)
 
     // one simulation step; returns the torque the supercharger drive takes from the crank
     double step(double dt, double engineOmega, double egtK, IntakeSystem& in, ExhaustSystem& ex);
@@ -75,6 +78,7 @@ private:
     double nMaxC_ = 190000;     // top speed (rpm) of the compressor in use
     double sizeKgs_ = 0.2;      // its flow size (choke flow at the top speed)
     double coolAir_ = 0;
+    double sprayKgs_ = 0, wetBulbK_ = 290;
     double wgDuty_ = -1;
     double compressor(double n, double prc, double& eta) const;  // centrifugal map -> kg/s
     // compression system dynamics (Greitzer): each compressor's duct flow state and its current speed line

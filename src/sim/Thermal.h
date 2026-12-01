@@ -15,6 +15,8 @@ struct ThermalInputs {
     double speedMs = 0;        // vehicle speed (ram air through the radiator)
     double rpm = 0;
     double ambientC = 25;
+    double fanCmd = -1;        // S4: fan duty the ECU commands (0..1; -1 = the radiator's own thermal switch)
+    double condenserW = 0;     // S4: A/C condenser heat into the radiator's air
 };
 
 class ThermalModel {
@@ -24,6 +26,7 @@ public:
     double coolantC = 88, oilC = 85, iatC = 25;
     double thermostat = 0;     // opening 0..1
     bool fan = false;
+    double fanDuty = 0;        // the fan's duty now (0..1)
     double radiatorW = 0;      // heat rejected by the radiator
     double oilCoolerW = 0;     // heat rejected by an air-to-oil cooler
     // the fuel power the cooling system is designed for (W): the engine's rated output, estimated from its size,
@@ -39,7 +42,8 @@ private:
 // battery voltage: alternator when running, sags while cranking
 class Electrical {
 public:
-    void step(double dt, double rpm, bool ignition, bool starter);
+    // demandW / supplyW (S4): the electrical load and what the alternator can give
+    void step(double dt, double rpm, bool ignition, bool starter, double demandW = 0, double supplyW = 1e9);
     double volts = 12.6;
 };
 
@@ -47,7 +51,10 @@ public:
 class FuelRail {
 public:
     // supply: the share of liquid fuel at the pump's inlet (1 = covered pickup, 0 = sucking air: an empty tank)
-    void step(double dt, double demandLph, double mapGaugeBar, bool pumpOn, const EngineParams& p, double supply = 1.0);
+    // speed (S4): pump speed 0..1 (duty x battery); regulated = false: electronic returnless without a regulator (the
+    // pump speed alone holds the pressure; a small bleed keeps fuel moving)
+    void step(double dt, double demandLph, double mapGaugeBar, bool pumpOn, const EngineParams& p, double supply = 1.0,
+              double speed = 1.0, bool regulated = true);
     double pressureBar = 3.0;  // rail pressure (gauge)
     double setpointBar = 3.0;  // where the regulator wants it
     // pressure across the injector nozzle (rail minus manifold, both gauge)

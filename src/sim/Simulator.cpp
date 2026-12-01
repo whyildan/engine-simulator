@@ -234,6 +234,19 @@ void Simulator::render(float* out, int frames) {
     t.coolantC = (float)e.thermal.coolantC; t.oilC = (float)e.thermal.oilC; t.iatC = (float)e.thermal.iatC;
     t.battery = (float)e.elec.volts; t.fuelBar = (float)e.rail.pressureBar; t.thermostat = (float)e.thermal.thermostat;
     t.radiatorKw = (float)(e.thermal.radiatorW * 1e-3); t.fan = e.thermal.fan;
+    {   // S4
+        const Auxiliary& a = e.aux;
+        t.fanDuty = (float)e.thermal.fanDuty; t.fanW = (float)a.fanW; t.elecExtraW = (float)a.extraW; t.altMaxW = (float)a.altMaxW;
+        t.altW = (float)a.altW; t.altTorque = (float)a.altTorque;
+        t.pumpDuty = (float)e.ecu.cmd.pumpDuty; t.pumpSpeed = (float)a.pumpSpeed; t.pumpW = (float)a.pumpW;
+        t.fuelDeltaBar = (float)e.rail.deltaBar((e.intake.map() - 101325.0) / 1e5);
+        t.acClutch = e.ecu.cmd.acClutch; t.acRequest = e.params().acFitted && e.params().acSwitch; t.acKw = (float)(a.acPowerW * 1e-3);
+        t.acTorque = (float)a.acTorque; t.condenserKw = (float)(a.condenserW * 1e-3); t.acIdleUp = (float)e.ecu.acIdleUpNow();
+        t.wmiDuty = (float)e.ecu.cmd.wmiDuty; t.wmiCcMin = (float)a.wmiCcMin; t.wmiExpectCcMin = (float)a.wmiExpectCcMin;
+        t.wmiLevelL = (float)a.wmiLevelL; t.wmiFlowPct = (float)a.wmiFlowPct; t.wmiCoolK = (float)a.wmiCoolK;
+        t.spray = a.sprayKgs > 0.0; t.sprayLevelL = (float)a.sprayLevelL; t.sprayKw = (float)(e.boost.sprayW * 1e-3);
+        t.shiftStage = e.ecu.shiftStage; t.shiftFlash = e.ecu.shiftFlash; t.shiftRpm = (float)e.ecu.shiftRpmNow; t.pitActive = e.ecu.pitActive;
+    }
     t.ecuTrim = (float)e.ecu.trim; t.ecuWarmup = (float)e.ecu.warmup; t.ecuDeadMs = (float)e.ecu.deadComp_ms;
     t.ecuFlowComp = (float)e.ecu.flowComp; t.ecuMap = (float)e.ecu.mapUsed; t.closedLoop = e.ecu.closedLoop;
     t.ecuChargeC = (float)(e.ecu.chargeTempK - 273.15); t.ecuChargeBias = (float)e.ecu.chargeBiasPct;

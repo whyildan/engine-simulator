@@ -11,6 +11,7 @@
 #include "sim/FlowStats.h"
 #include "sim/Breathing.h"
 #include "sim/KnockSensor.h"
+#include "sim/Auxiliary.h"
 #include "ecu/Sensors.h"
 #include "ecu/Ecu.h"
 #include "audio/Filters.h"
@@ -104,11 +105,15 @@ public:
         fuelTempC_ = o.fuelTempC_;
         intake.setFuel(fuel_);
         breath.carry(o.breath);
+        aux = o.aux; wmiRefillSeen_ = o.wmiRefillSeen_; sprayRefillSeen_ = o.sprayRefillSeen_;
     }
     // crankcase ventilation and evaporative emissions (S7): blow-by, the crankcase, the oil's fuel, PCV, canister purge
     Breathing breath;
     // knock sensing (S3): the signal on the block and the ECU's knock interface chip
     KnockSystem knock;
+    // auxiliary hardware the ECU drives (S4): alternator / electrical loads, fan, fuel pump speed, A/C, water / methanol,
+    // intercooler spray
+    Auxiliary aux;
     double mafExtraKgs() const { return mafExtra_; }   // air through the breather the MAF has measured (kg/s)
     // fuel temperature at the injectors / float bowl (S1), C, and what it does to the metered mass: an orifice passes
     // m = Cd A sqrt(2 rho dp), so the mass follows the square root of the density (1 at the 20 C injector data)
@@ -256,6 +261,7 @@ private:
     bool shifting_ = false;
     int n2oRefillSeen_ = -1;
     double n2oCool_ = 0;          // K the port charge is cooled by the evaporating nitrous
+    int wmiRefillSeen_ = -1, sprayRefillSeen_ = -1;
     double afHeatJ_ = 0, afPower_ = 0;
     double exhOutKg_ = 0;         // gas that left the cylinders this step
     double egtProbe_ = 300, egtWall_ = 300;   // EGT thermocouple tip and header wall (K)

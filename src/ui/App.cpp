@@ -146,6 +146,12 @@ void App::keyboard(float dt) {
     if (ImGui::IsKeyDown(ImGuiKey_G)) { p_.rollingAlsButton = 1; alsKey = true; }
     else if (alsKey) { p_.rollingAlsButton = 0; alsKey = false; }
     if (ImGui::IsKeyPressed(ImGuiKey_X, false)) p_.n2oArm = !p_.n2oArm;
+    // S4: A/C switch, pit lane limiter switch, intercooler spray button (held)
+    if (ImGui::IsKeyPressed(ImGuiKey_A, false)) p_.acSwitch = !p_.acSwitch;
+    if (ImGui::IsKeyPressed(ImGuiKey_P, false)) p_.pitButton = !p_.pitButton;
+    static bool sprayKey = false;
+    if (ImGui::IsKeyDown(ImGuiKey_K)) { p_.icSprayButton = 1; sprayKey = true; }
+    else if (sprayKey) { p_.icSprayButton = 0; sprayKey = false; }
 }
 
 void App::pullDyno() {

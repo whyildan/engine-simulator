@@ -67,6 +67,7 @@ void Ecu::protectionStep(double dt, const SensorReadings& s, double rpm, double 
     v[kProtEgt] = s.value[kSnsEGT];
     if (p_.egtPerCyl) for (int i = 0; i < ports_ && i < kMaxCyl; ++i) v[kProtEgt] = std::max(v[kProtEgt], s.egtCyl[i]);
     v[kProtBackpressure] = s.value[kSnsEMAP] / std::max(10.0, mapUsed);   // drive pressure ratio
+    v[kProtWmi] = s.in.wmiFlowPct;
     static const int critical[] = {kSnsTPS, kSnsMAP, kSnsIAT, kSnsECT, kSnsCKP, kSnsCMP, kSnsWideband, kSnsKnock, kSnsOilP, kSnsFuelP};
     int failed = 0;
     for (int id : critical) failed += s.fallback[id] ? 1 : 0;
@@ -84,6 +85,7 @@ void Ecu::protectionStep(double dt, const SensorReadings& s, double rpm, double 
         if (i == kProtOverboost) applicable = applicable && isBoosted(p_);
         if (i == kProtBackpressure) applicable = applicable && p_.induction == Induction::Turbo && p_.emapSensor && !s.fallback[kSnsEMAP] &&
                                                  running && mapUsed > baro() + 30.0;   // (meaningful under boost)
+        if (i == kProtWmi) applicable = applicable && p_.wmiFitted && cmd.wmiDuty > 0.2;   // (the flow means something while it sprays)
         if (i == kProtLean) applicable = applicable && efi && running && fuelling_ && afterStart_ > 2.0 && load > 0.85 &&
                                          !s.fallback[kSnsWideband] && sinceTransient_ > 0.3;
         double limit = r.limit, warn = r.warn;
@@ -343,6 +345,20 @@ void Ecu::motorsportStep(double dt, const SensorReadings& s, double rpm, double 
         else msCut_ = f;
     }
 
+    // ---- pit lane speed limiter (S4, Haltech style): armed by its switch below pitArmMax (latched while it is held);
+    //      the cut ramps from 0 at limit - band to 100 % at limit + band, retard while active (spark section), a DBW
+    //      throttle cap
+    if (cal_.pitLimiter && in.pitButton && running) {
+        if (!pitLatched_ && vss <= cal_.pitArmMax && !s.fallback[kSnsVSS]) pitLatched_ = true;
+    } else pitLatched_ = false;
+    pitActive = pitLatched_;
+    if (pitActive) {
+        const double band = std::max(0.5f, cal_.pitBand);
+        const double f = clampv((vss - (cal_.pitSpeed - band)) / (2.0 * band), 0.0, 1.0);
+        if (cal_.pitCutMode == 1 && p_.fuelSystem == FuelSystem::EFI) cmd.fuelCutFraction = std::max(cmd.fuelCutFraction, f);
+        else msCut_ = std::max(msCut_, f);
+    }
+
     // ---- traction control: driven wheel speed against the vehicle speed
     tcSlip = in.wheelKmh > 3.0 ? (in.wheelKmh - vss) / std::max(vss, 10.0) * 100.0 : 0.0;
     tcTarget = curveLookup(cal_.tcSlipTarget, vss);
@@ -377,6 +393,87 @@ void Ecu::motorsportStep(double dt, const SensorReadings& s, double rpm, double 
         duty = lerp(clampv(cal_.n2oStartPct * 0.01, 0.0, 1.0), 1.0, u);
     }
     cmd.n2oDuty = duty;
+}
+
+// ---- auxiliary outputs (S4): radiator fan, fuel pump speed, A/C (idle-up, clutch, cuts), water / methanol duty,
+//      intercooler spray, shift light
+void Ecu::auxStep(double dt, const SensorReadings& s, double rpm, double tpsPct, bool running) {
+    const DigitalInputs& in = s.in;
+    const double ect = s.value[kSnsECT];
+    keyOnT_ = in.keyOn ? keyOnT_ + dt : 0.0;
+
+    // ---- A/C: request -> idle-up and a valve step at once, the clutch after the delay; cut on full throttle (and a
+    //      while after), high revs, a hot engine, revs sagging towards a stall
+    // (a stall cut holds for the cut time too: let straight back in, the clutch hunted - in, dip, out, in again)
+    if (tpsPct >= cal_.acCutTps || (in.acRequest && running && rpmIdle_ < cal_.acMinRpm)) acCutT_ = cal_.acCutTime;
+    else acCutT_ = std::max(0.0, acCutT_ - dt);
+    const bool acOk = in.acRequest && running && acCutT_ <= 0.0 && rpm < cal_.acCutRpm && ect < cal_.acCutEct &&
+                      !limp && !shutdown;
+    acReqT_ = acOk ? acReqT_ + dt : 0.0;
+    cmd.acClutch = acOk && acReqT_ >= cal_.acDelay;
+    acIdleUpNow_ = acOk ? cal_.acIdleUp : 0.0;
+
+    // ---- radiator fan
+    double fan = -1;
+    if (cal_.fanMode == 1) {
+        if (ect > cal_.fanOnC) fanLatch_ = true; else if (ect < cal_.fanOffC) fanLatch_ = false;
+        fan = fanLatch_ ? 1.0 : 0.0;
+    } else if (cal_.fanMode == 2) fan = clampv(curveLookup(cal_.fanDuty, ect) * 0.01, 0.0, 1.0);
+    if (fan >= 0.0 && cmd.acClutch) fan = std::max(fan, clampv(cal_.fanAcMin * 0.01, 0.0, 1.0));
+    // run-on: the ECU keeps its relay after the key goes off while the coolant is hot
+    if (fan >= 0.0) {
+        if (in.keyOn) { fanRunT_ = 0; lastFan_ = fan; }
+        else { fanRunT_ += dt; fan = (fanRunT_ < cal_.fanRunOn && ect > cal_.fanOffC) ? std::max(lastFan_, 0.5) : 0.0; }
+    }
+    cmd.fanDuty = fan;
+    auxFf_ = (acOk ? cal_.acIacStep : 0.0) + cal_.fanIdleUp * std::max(0.0, fan);
+
+    // ---- fuel pump: prime after key on, then only with the engine turning
+    double pump = 1.0;
+    const bool turning = rpm > 50.0 || afterStart_ > 0.0;
+    if (cal_.pumpMode == 0) pump = in.keyOn ? 1.0 : 0.0;
+    else if (!in.keyOn) pump = 0.0;
+    else if (!turning && keyOnT_ > cal_.pumpPrime) { pump = 0.0; pumpI_ = 0; }
+    else if (!turning) pump = 1.0;
+    else {
+        const double ff = curveLookup(cal_.pumpDuty, injDuty * 100.0) * 0.01;
+        if (cal_.pumpMode == 1) pump = ff;
+        else {
+            // closed loop on the pressure across the injectors (fuel pressure sensor gauge - manifold gauge)
+            const double err = cal_.pumpTargetBar - (s.value[kSnsFuelP] - (mapUsed - baro()) / 100.0);
+            if (!s.fallback[kSnsFuelP]) pumpI_ = clampv(pumpI_ + cal_.pumpKi * 0.01 * err * dt, -1.0, 1.0);
+            pump = s.fallback[kSnsFuelP] ? 1.0 : ff + cal_.pumpKp * 0.01 * err + pumpI_;
+        }
+        pump = clampv(pump, clampv(cal_.pumpMinDuty * 0.01, 0.0, 1.0), 1.0);
+    }
+    cmd.pumpDuty = pump;
+
+    // ---- water / methanol
+    double wmi = 0;
+    if (cal_.wmiEnable && p_.wmiFitted && running && ect >= cal_.wmiMinEct)
+        wmi = clampv(tableLookup(cal_.wmiMap, rpm, mapUsed) * 0.01, 0.0, 1.0);
+    cmd.wmiDuty = wmi;
+
+    // ---- intercooler spray: the button, or automatic - hot charge under load, a burst of at most icSprayMaxTime, then
+    //      off until the throttle has come back below the threshold
+    bool spray = in.sprayButton;
+    if (cal_.icSprayMode == 1 && p_.icSprayFitted && running) {
+        const bool want = s.value[kSnsIAT] > cal_.icSprayIat && tpsPct >= cal_.icSprayMinTps;
+        if (want && !sprayLock_) { sprayT_ += dt; if (sprayT_ > cal_.icSprayMaxTime) sprayLock_ = true; }
+        if (tpsPct < cal_.icSprayMinTps) { sprayT_ = 0; sprayLock_ = false; }
+        spray = spray || (want && !sprayLock_);
+    }
+    cmd.icSpray = spray && p_.icSprayFitted;
+
+    // ---- shift light: 5 stages over the range below the shift point, flashing at it
+    shiftStage = 0; shiftFlash = false;
+    if (cal_.shiftLight) {
+        const double gear = s.fallback[kSnsGear] ? 0.0 : s.value[kSnsGear];
+        shiftRpmNow = curveLookup(cal_.shiftRpm, gear);
+        const double r0 = shiftRpmNow - std::max(100.0f, cal_.shiftRange);
+        if (rpm >= r0) shiftStage = std::min(5, 1 + (int)((rpm - r0) / (std::max(100.0f, cal_.shiftRange) / 5.0)));
+        shiftFlash = rpm >= shiftRpmNow;
+    }
 }
 
 // ---- fuel trims: STFT integrates the wideband error in closed loop and decays in open loop; the LTFT table
@@ -592,6 +689,7 @@ void Ecu::update(double dt, const SensorReadings& s, bool starter) {
     cmd.cutFraction = soft * clampv((double)cal_.softLimitCut, 0.0, 1.0);
     // launch / shift limiters, traction control, nitrous
     motorsportStep(dt, s, rpm, tpsPct, running);
+    auxStep(dt, s, rpm, tpsPct, running);
     torqueStep(dt, s, rpm, tpsPct, dbw, running);
     cmd.cutFraction = std::max(cmd.cutFraction, std::max(std::max(msCut_, tcCut), tqCut_));
 
@@ -600,7 +698,7 @@ void Ecu::update(double dt, const SensorReadings& s, bool starter) {
     if (rpm < 400) adv = cal_.crankAdvance;
     else adv = tableLookup(cal_.ignition, rpm, mapUsed) + curveLookup(cal_.iatSpark, s.value[kSnsIAT]) +
                curveLookup(cal_.ectSpark, s.value[kSnsECT]);
-    const double idleTarget = curveLookup(cal_.idleTarget, s.value[kSnsECT]);   // fast idle when cold
+    const double idleTarget = curveLookup(cal_.idleTarget, s.value[kSnsECT]) + acIdleUpNow_;   // fast idle when cold (+ A/C idle-up, S4)
     idleTargetNow = idleTarget;
     if (efi && pedal < 0.02 && rpm > 400 && rpm < idleTarget + 500)      // idle spark control
         adv += clampv((idleTarget - rpmIdle_) * cal_.idleSparkGain, (double)cal_.idleSparkMin, (double)cal_.idleSparkMax);
@@ -610,6 +708,8 @@ void Ecu::update(double dt, const SensorReadings& s, bool starter) {
     if (rpm >= 400) adv -= msRetard_ + tcRetard + cal_.n2oRetard * cmd.n2oDuty + tqRetard_;
     if (gearCtl && rpm >= 400) adv += curveLookup(cal_.gearSpark, gear);
     if (rpm >= 400 && !msTimingOn_) adv += curveLookup(cal_.flexSpark, flexPct);   // more knock resistance with alcohol
+    if (rpm >= 400 && !msTimingOn_ && cmd.wmiDuty > 0.0) adv += curveLookup(cal_.wmiSpark, cmd.wmiDuty * 100.0);   // (S4: water / methanol)
+    if (pitActive && rpm >= 400) adv -= cal_.pitRetard;
     // anti-lag on lift-off: very late spark + a cracked throttle keep the turbine fed
     if (pedal > 0.3) alsTimer_ = 0; else if (pedal < 0.05) alsTimer_ += dt;
     cmd.antiLag = p_.antiLag && p_.induction == Induction::Turbo && p_.ignition && pedal < 0.05 && rpm > cal_.alsMinRpm &&
@@ -626,10 +726,11 @@ void Ecu::update(double dt, const SensorReadings& s, bool starter) {
     // ---- drive-by-wire: pedal map and throttle limitation (protection / limp mode)
     throttleLimited = dbw && (actThrottle_ || limp);
     cmd.throttleTarget = -1;
-    if (dbw && !holdIac && (!dbwIdentity_ || throttleLimited || s.fallback[kSnsAPP] || tqThrCap < 0.999)) {
+    if (dbw && !holdIac && (!dbwIdentity_ || throttleLimited || s.fallback[kSnsAPP] || tqThrCap < 0.999 || pitActive)) {
         double req = s.fallback[kSnsAPP] ? 0.0 : curveLookup(cal_.dbwMap, s.value[kSnsAPP]) * 0.01;   // failed pedal: idle only
         if (throttleLimited) req = std::min(req, cal_.limpThrottle * 0.01);
         req = std::min(req, tqThrCap);
+        if (pitActive) req = std::min(req, clampv(cal_.pitThrottle * 0.01, 0.0, 1.0));   // (S4: pit limiter throttle cap)
         cmd.throttleTarget = clampv(req, 0.0, 1.0);
     }
 
@@ -654,6 +755,7 @@ void Ecu::update(double dt, const SensorReadings& s, bool starter) {
             if (p_.transMode == TransMode::Automatic) ffTarget = 0.05;
             if (s.in.transbrake && p_.transMode != TransMode::Manual) ffTarget = 0.35;
         }
+        ffTarget += auxFf_;   // (S4: A/C idle-up step, the fan's load)
         driveFf_ += (ffTarget - driveFf_) * std::min(1.0, dt / 0.12);
         if (!running) { iacI_ = 0.35; cmd.iac = 0.35; }
         else if (pedal < 0.02) {
@@ -987,6 +1089,7 @@ double Ecu::injectionPulse(int port, const SensorReadings& s, double share) {
             (1.0 + cal_.cylFuel[clampv(port, 0, kCalMaxCyl - 1)] * 0.01);
     // flex fuel: trim over the alcohol content, and the extra cold fuel alcohol needs (it stays liquid on cold walls)
     fuel *= (1.0 + curveLookup(cal_.flexFuel, flexPct) * 0.01) * (1.0 + flexCold * cold);
+    if (cmd.wmiDuty > 0.0) fuel *= 1.0 + curveLookup(cal_.wmiFuel, cmd.wmiDuty * 100.0) * 0.01;   // (S4: the methanol's own fuel)
     if (p_.injection == Injection::Port) {
         // X-tau wall-film model (the ECU's own estimate of the fuel film on the port walls)
         const double dep = 0.20 + 0.12 * cold;

@@ -1574,7 +1574,7 @@ pipe V8 belum ter-render").
 
 ### Rencana ECU standalone + jenis bahan bakar (disetujui 2026-11-29)
 Permintaan: "lebih banyak jenis sistem injeksi dan karburator" + "kaya ECU standalone (Link, Haltech), apa yang kurang?".
-Urutan: **S1 + S2** ✅ → **E1** ✅ (katalog + sirkuit karbu) → **S7** ✅ (EVAP purge + PCV) → **S3** ✅ (knock ala standalone) → S4 (output
+Urutan: **S1 + S2** ✅ → **E1** ✅ (katalog + sirkuit karbu) → **S7** ✅ (EVAP purge + PCV) → **S3** ✅ (knock ala standalone) → **S4** ✅ (output
 tambahan: kipas, pompa bensin PWM, water/meth, intercooler spray, A/C, shift light, pit limiter) → E2 (injeksi mekanis:
 K/KE-Jetronic, Hilborn, Kugelfischer) → E3 (GDI + dual port/DI) → S5 (map switching, tabel bebas, GP output, virtual aux)
 → S6 (triggerscope, kode fault, delay lambda per bank). Tiap paket dites dan dilaporkan sebelum lanjut. Rencana lengkap
@@ -1762,6 +1762,81 @@ frekuensi, jendela, gain atau noise. Sekarang (`src/sim/KnockSensor.h/.cpp`, `Ec
   (crosstalk tidak dimodelkan); noise pita lebar sama untuk semua silinder (di mesin asli noise lokal katup/piston berbeda per
   silinder – di sini hanya lewat dudukan katup).
 - Tes: `knock_test`.
+
+### S4 – output tambahan yang berinteraksi dengan simulasi ✅ (2026-12-01)
+Yang sudah ada: kipas radiator on/off bawaan model termal (98 / 93 °C, `Thermal.cpp`), pompa bensin selalu penuh
+(`FuelRail`, kurva pompa linier), intercooler dengan suhu inti (`Boost.cpp`), beban aksesori tetap 4 N·m, idle PID, limiter
+launch / flat shift / shift cut. Belum ada: beban listrik, A/C, water/meth, spray, shift light, pit limiter.
+- **Beban listrik → alternator** (dasar untuk kipas, pompa, A/C): beban di atas dasar (kipas, pompa, pompa WMI, blower A/C)
+  → torsi alternator = P_listrik / (η·ω), η 0.55 (dipilih; Delco Remy: efisiensi alternator ±50–60 %); output idle maks ±50 %
+  rating (Delco Remy) → lebih dari itu aki yang menanggung, tegangan turun. 4 N·m lama tetap untuk beban dasar.
+- **Kipas radiator dari ECU**: mode 0 = saklar termal (seperti sekarang), 1 = ECU on/off (ECT on / off), 2 = ECU PWM (kurva
+  duty per ECT, minimum saat A/C nyala, run-on setelah mati). Aliran udara ∝ duty, daya listrik ∝ duty³ (hukum kipas),
+  nominal 300 W per kipas (dipilih; kipas 12" ±80–150 W, kit ganda ±50 A). Idle-up saat kipas nyala.
+- **Pompa bensin PWM**: mode 0 relay penuh, 1 tabel duty (rpm × duty injektor), 2 closed loop tekanan rail (PID pada
+  sensor tekanan, untuk returnless – seperti paten US 6622707 / 5237975). Hukum afinitas pompa turbin: aliran ∝ kecepatan,
+  tekanan dead-head ∝ kecepatan², kecepatan ∝ duty × tegangan aki. Pompa pelan → beban listrik turun; sistem return: aliran
+  balik kecil → bensin lebih panas (share suhu bahan bakar ikut aliran balik).
+- **Water/methanol injection (WMI)**: tangki (L), campuran (% metanol, maks 50 % – AEM), pompa ±10 bar, nozzle (cc/min,
+  aliran ∝ √Δp), posisi setelah intercooler. Duty dari tabel rpm × MAP (start / full boost seperti kontroler AEM).
+  Fisika: sebagian menguap di pipa (dibatasi saturasi uap pada suhu udara) – sisanya terbawa ke silinder dan menguap di sana
+  (share seperti bahan bakar port); air = gas inert (masuk sebagai fraksi "terbakar"/dilusi → nyala lebih lambat), hvap
+  2257 kJ/kg; metanol = bahan bakar tambahan (hvap 1100 kJ/kg, ekuivalen bensin 0.45 × massanya menurut kebutuhan O₂ /
+  energi: 19.9 / 6.45 vs 43 / 14.7). Efek ke knock lewat suhu end gas + dilusi di Livengood-Wu yang ada. ECU: koreksi
+  pengapian (+deg per % rasio WMI/bahan bakar) dan pengurangan bahan bakar untuk metanol; **proteksi**: tangki kosong /
+  aliran kurang (sensor aliran) → aksi proteksi yang ada (retard / kurangi boost).
+- **Intercooler spray**: tangki, nozzle di depan inti, ECU menyalakan per IAT / boost / TPS dengan durasi maks. Air yang
+  menguap di sirip menarik inti ke **suhu wet-bulb** (dari suhu + kelembapan lingkungan yang ada; rumus Stull 2011), bukan ke
+  suhu udara – laporan uji: efektivitas naik besar tetapi definisinya beda-beda (IOP 2020, INTI), jadi koefisien dipilih
+  sehingga suhu charge turun ±10 K di beban penuh (dipilih; uji forum: 18–20 °F).
+- **A/C**: kompresor = torsi di crank 14 N·m (rencana awal 20) di bawah ±1500 rpm, daya dibatasi 4 kW di atas (dipilih; NREL: puncak
+  3.89 kW, turun ke 2.10 kW setelah ±10 menit – kabin dingin, τ 300 s dipilih; naik dengan suhu lingkungan); lonjakan saat
+  kopling masuk. Kondensor di depan radiator: panas = daya kompresor × (1 + COP≈2) memanaskan udara radiator → kipas
+  dipaksa minimum. ECU: permintaan A/C → idle-up (target +X rpm, langkah katup idle) → kopling setelah tunda; A/C putus saat
+  WOT, rpm tinggi, ECT tinggi, rpm rendah.
+- **Shift light**: rpm per gigi (kurva), 5 tahap LED + kedip di titik shift; widget di dashboard. Tanpa fisika.
+- **Pit lane limiter** (Haltech: ignition / fuel cut sampai di bawah batas kecepatan, retard + koreksi bahan bakar, batas
+  bukaan DBW, tidak aktif di atas kecepatan tertentu): saklar di Live controls / tombol gamepad, batas km/h, band potong
+  halus memakai mesin potong launch yang ada.
+- UI: Engine Setup > Parts (kipas, pompa, WMI, spray, A/C); ECU: tab "Aux outputs" (kipas, pompa, WMI, spray, A/C, shift
+  light) + pit limiter di tab Motorsport; Live: saklar A/C / spray / pit limiter, lampu shift; peta aliran: nozzle WMI,
+  spray IC, kompresor A/C, kipas berputar sesuai duty; log channel baru.
+- Tes rencana `aux_test`: kipas PWM menahan ECT dekat target dengan daya lebih kecil dari on/off; beban kipas / A/C
+  menurunkan idle tanpa idle-up, dengan idle-up tetap; pompa PWM closed loop menahan tekanan + arus lebih kecil di idle; WMI
+  menurunkan suhu charge dan knock (margin pengapian naik), tangki kosong → proteksi; spray menurunkan IAT setelah heat soak;
+  pit limiter menahan kecepatan di batas (±2 km/h); shift light menyala di rpm per gigi.
+- **Implementasi** (`src/sim/Auxiliary.h/.cpp`, `Ecu::auxStep`, pit limiter di `Ecu::motorsportStep`): sesuai rencana, dengan
+  catatan: torsi A/C dibatasi 14 N·m, lonjakan ×1.3 selama 0.3 s (20 N·m / ×1.5 membuat idle anjlok di bawah 450 rpm
+  bahkan dengan idle-up); idle-up default +100 rpm, langkah katup 0.10, kopling setelah 0.5 s; putus karena rpm rendah
+  (rata-rata idle < 450 rpm) ditahan selama waktu putus – kalau langsung masuk lagi, kopling bolak-balik. Mesin 2-tak
+  tanpa torsi alternator / A/C (magneto, seperti beban aksesori yang 0); torsi alternator tidak pernah negatif dan nol saat
+  kunci mati (sebelumnya pompa mati memberi beban "negatif" yang memutar mesin 2-tak setelah mati); pompa di relay
+  termasuk beban dasar (hanya pompa yang diperlambat ECU mengubah beban). `evap_pcv_test` (selang PCV retak): STFT idle MAF
+  sekarang dirata-rata 12 s, bukan 3 s – idle closed loop berayun, dan perubahan beban sekecil 0.02 N·m membalik hasil
+  rata-rata 3 s; hasil 12 s +8.3 % (S7: +10 %). Lainnya: beban dasar 250 W + pompa bensin penuh ditanggung 4 N·m lama, torsi alternator hanya untuk beban di atasnya
+  (pompa yang diperlambat memberi beban negatif); tegangan turun 0.5 V per kW kekurangan (dipilih). Kipas default
+  120 W + 90 W/L (150–600 W). Tabel pompa default tidak di bawah 65 % (pompa turbin perlu ±√(1/2.2) = 67 % kecepatan untuk
+  mencapai tekanan regulator sama sekali). Tabel WMI default naik dengan rpm (rasio WMI/bahan bakar ±tetap); nozzle default
+  20 % aliran bahan bakar rated; kurva spark +4° dan fuel −5 % di duty penuh (metanol ±4.8 % ekuivalen bahan bakar). Proteksi
+  baru `wmi_flow` (% aliran yang diharapkan, aktif hanya saat kit menyemprot > 20 %). Pendinginan WMI memakai jalur
+  pendinginan port yang sama dengan nitrous (dijumlah). Mode pompa 0 (relay) tidak berubah dari sebelumnya.
+- UI: Engine Setup > Parts > "Electrical and accessories"; Engine Control > **Aux outputs** dan **Pit limiter**; lampu
+  dashboard (shift light 5 LED, Fan / A/C / Pit / WMI / Spray); tombol A (A/C), P (pit limiter), K (spray, tahan); peta
+  aliran: tangki + nozzle WMI di pipa charge, tetesan spray di intercooler; log fan_duty, elec_load, pump_duty, fuel_dp,
+  ac_kw, wmi_ccmin, wmi_level, shift_stage, pit_active.
+- Hasil (`aux_test`, K20 kecuali disebut): kipas di 97 °C – saklar termal mati, ECU on/off 330 W, PWM duty 0.81 = 173 W
+  (52 %), +2.3 N·m di crank saat penuh; model termal 1 jam di 35 °C: on/off 91–96 °C rata-rata 95 W, PWM datar 92.1 °C
+  28 W. Alternator 120 A di idle: 14.19 V; 40 A (maks 313 W vs beban 395 W): 12.20 V. A/C di idle: kompresor 1.34 kW
+  (dibatasi torsi), tanpa idle-up turun ke 328 rpm, A/C diputus pengaman mogok, lalu 813 rpm (target 850); dengan idle-up
+  turun ke 677 rpm lalu 900 rpm. Pompa:
+  relay 75 W; tabel 33 W di idle; closed loop 3.00 bar di idle (25 W, duty 0.58) dan 3.01 bar di 6000 rpm WOT. WMI (turbo
+  I4, 3500 rpm WOT, +6°): charge port −27.5 K, knock 1.79 → 1.50, torsi 320 → 356 N·m, 196 cc/min (nozzle 345, melawan
+  boost); tangki kering → proteksi aktif (kurangi boost). Spray (heat soak, 30 °C 40 %): inti 55.8 → 43.1 °C, charge
+  73.2 → 63.8 °C. Shift light 0 / 3 / 5 / kedip. Pit limiter 60 km/h di gigi 2: 59.8–60.9 km/h; dilepas → 92 km/h dalam 3 s.
+- Batasan: kompresor A/C tidak digambar di peta aliran (tidak ada aksesori depan di sana); kipas run-on hanya di mode ECU;
+  air WMI yang belum menguap tidak dimodelkan sebagai tetesan (hanya pembagian penguapan tetap); efek oktan metanol di luar
+  pendinginan tidak dimodelkan; jumlah beban listrik dasar (250 W) tetap.
+- Tes: `aux_test`.
 
 ## 5. Keputusan (sudah disepakati)
 

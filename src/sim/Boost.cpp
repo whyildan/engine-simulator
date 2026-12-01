@@ -267,7 +267,12 @@ double ForcedInduction::step(double dt, double omegaE, double egtK, IntakeSystem
         const double cCore = 5400.0 * size;                                   // ~6 kg of aluminium
         const double ua = (60.0 + 175.0 * std::pow(std::max(0.0, coolAir_), 0.8)) * size;
         const double q = std::max(0.0, m) * kCpAir * (T2 - Tcharge);
-        icCoreT += dt * (q - ua * (icCoreT - ambT_)) / cCore;
+        // S4: a water spray on the core: the evaporating film pulls it towards the wet-bulb temperature - at most 3x
+        // the dry air-side conductance, at most what the water can take away (70 % of it evaporates; chosen)
+        sprayW = 0;
+        if (sprayKgs_ > 0.0 && icCoreT > wetBulbK_)
+            sprayW = std::min(0.7 * sprayKgs_ * 2257e3, 3.0 * ua * (icCoreT - wetBulbK_));
+        icCoreT += dt * (q - ua * (icCoreT - ambT_) - sprayW) / cCore;
     } else icCoreT = ambT_;
     compEff = eta;
     compFlowCorr = m / (pIn / kMapPref * std::sqrt(kMapTref / ambT_));

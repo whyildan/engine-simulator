@@ -432,6 +432,8 @@ void App::sectionEngineControl() {
         if (ImGui::BeginTabItem("Launch / shift")) { tabLaunch(); ImGui::EndTabItem(); }
         if (ImGui::BeginTabItem("Traction control")) { tabTraction(); ImGui::EndTabItem(); }
         if (ImGui::BeginTabItem("Torque / gear")) { tabTorqueGear(); ImGui::EndTabItem(); }
+        if (ImGui::BeginTabItem("Pit limiter")) { tabPitLimiter(); ImGui::EndTabItem(); }
+        if (ImGui::BeginTabItem("Aux outputs", nullptr, tabJump("aux"))) { tabAux(); ImGui::EndTabItem(); }
         ImGui::EndTabBar();
     }
 }

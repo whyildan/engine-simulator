@@ -30,6 +30,7 @@ const TableInfo kTables[kCalTableCount] = {
     {"purge",    "EVAP purge duty",    "rpm", "MAP kPa", "%",      0, 100, 1},
     {"knock_thr", "Knock threshold",   "rpm", "cylinder", "level", 0, 20, 0.01f},
     {"knock_learned", "Learned knock retard", "rpm", "MAP kPa", "deg", 0, 20, 0.1f},
+    {"wmi",      "Water / methanol duty", "rpm", "MAP kPa", "%",     0, 100, 1},
 };
 const TableInfo kCurves[kCalCurveCount] = {
     {"crank_afr", "Cranking AFR",           "coolant C",  "", "AFR", 6, 16, 0.1f},
@@ -58,6 +59,11 @@ const TableInfo kCurves[kCalCurveCount] = {
     {"short_pulse", "Short pulse adder", "effective ms", "", "ms", -0.5f, 0.5f, 0.005f},
     {"knock_win_start", "Knock window start", "rpm", "", "deg ATDC", -20, 120, 0.5f},
     {"knock_win_width", "Knock window width", "rpm", "", "deg", 5, 120, 0.5f},
+    {"fan_duty",   "Radiator fan duty",     "coolant C",  "", "%",   0, 100, 1},
+    {"pump_duty",  "Fuel pump duty",        "injector duty %", "", "%", 0, 100, 1},
+    {"wmi_spark",  "Water / methanol: spark added", "WMI duty %", "", "deg", -5, 15, 0.25f},
+    {"wmi_fuel",   "Water / methanol: fuel trim", "WMI duty %", "", "%", -30, 10, 0.25f},
+    {"shift_rpm",  "Shift light rpm",       "gear",       "", "rpm", 1000, 20000, 50},
 };
 const TriggerInfo kTriggers[kTrigCount] = {
     {"60-2 (Bosch)", 60, 1, false},
@@ -79,6 +85,7 @@ const ProtInfo kProts[kProtCount] = {
     {"egt",        "High EGT",               "C",     true,  500, 1300},
     {"sensor",     "Sensor failure",         "sensors", true, 0, 10},
     {"backpressure", "High drive pressure (EMAP / MAP)", "ratio", true, 1, 5},
+    {"wmi_flow",   "Water / methanol flow low", "% of expected", false, 0, 100},
 };
 const char* kActNames[kActCount] = {"Warning only", "Ignition retard", "Boost reduction", "Throttle limit", "Fuel limit (rpm cap)",
                                     "Limp mode", "Engine shutdown"};
@@ -100,7 +107,7 @@ Table2D& calTable(Calibration& c, int id) {
     case kCalLtft: return c.ltft; case kCalBoostTarget: return c.boostTarget; case kCalVtc: return c.vtcMap;
     case kCalDieselFuel: return c.dieselFuel; case kCalSoi: return c.soi; case kCalEgr: return c.egrMap;
     case kCalRail: return c.railMap; case kCalInjTiming: return c.injTiming; case kCalPurge: return c.purgeMap;
-    case kCalKnockThr: return c.knockThr; case kCalKnockLearn: return c.knockLearned;
+    case kCalKnockThr: return c.knockThr; case kCalKnockLearn: return c.knockLearned; case kCalWmi: return c.wmiMap;
     default: return c.veMap;
     }
 }
@@ -118,6 +125,8 @@ Curve1D& calCurve(Calibration& c, int id) {
     case kCalChargeBias: return c.chargeBias; case kCalFuelTemp: return c.fuelTempFuel;
     case kCalDeadPress: return c.deadPress; case kCalShortPulse: return c.shortPulse;
     case kCalKnockWinStart: return c.knockWinStart; case kCalKnockWinWidth: return c.knockWinWidth;
+    case kCalFanDuty: return c.fanDuty; case kCalPumpDuty: return c.pumpDuty; case kCalWmiSpark: return c.wmiSpark;
+    case kCalWmiFuel: return c.wmiFuel; case kCalShiftRpm: return c.shiftRpm;
     default: return c.crankAfr;
     }
 }
@@ -429,6 +438,38 @@ void generateCalibration(EngineParams& p) {
         }
     }
     c.knockMinNoise = (float)(std::round(0.3 * knockBackgroundLevel(2000.0, c.knockFreqHz) * 1000.0) / 1000.0);
+    // ---- auxiliary outputs (S4) - starting points, chosen: the fan ramps in over 88..100 C (the thermostat is open by
+    //      96 C), the fuel pump follows the injector duty, A/C idle-up as OEMs do it (~100 rpm, a valve step ahead of
+    //      the clutch), water / methanol on boost only, the shift light at the rev limit
+    c.fanMode = 0; c.fanOnC = 96; c.fanOffC = 91; c.fanAcMin = 40; c.fanRunOn = 30; c.fanIdleUp = 0.03f;
+    setCurve(c.fanDuty, {80, 88, 92, 96, 100, 105}, [](double t, const EngineParams&) {
+        return t < 88 ? 0.0 : t < 92 ? 20.0 : t < 96 ? 45.0 : t < 100 ? 75.0 : 100.0; }, p);
+    c.pumpMode = 0;
+    // (pump table: never below 65 % - a turbine pump needs ~sqrt(1 / 2.2) = 67 % speed to reach the regulator's pressure
+    //  at all, its dead-head pressure being 2.2x the base at full speed)
+    setCurve(c.pumpDuty, {0, 10, 25, 50, 75, 90}, [](double d, const EngineParams&) {
+        return std::min(100.0, 65.0 + 0.5 * d); }, p);
+    c.pumpTargetBar = std::max(1.0f, p.comp.fuelPressure_bar); c.pumpKp = 8; c.pumpKi = 40; c.pumpMinDuty = 20; c.pumpPrime = 2;
+    c.acIdleUp = 100; c.acIacStep = 0.10f; c.acDelay = 0.5f; c.acCutTps = 85; c.acCutTime = 4; c.acCutRpm = std::max(3000.0f, p.revLimit - 1000.0f);
+    c.acCutEct = 112; c.acMinRpm = 450;
+    c.wmiEnable = 0; c.wmiMinEct = 60;
+    c.wmiMap = c.ignition;
+    for (int r = 0; r < kTabMax; ++r)
+        for (int k = 0; k < kTabMax; ++k) {
+            const double map = c.wmiMap.y[r], rpm = c.wmiMap.x[k];
+            // on with boost (NA: near full load), growing with the revs so the water / methanol stays about a fixed
+            // share of the fuel (the nozzle is sized for the rated flow)
+            const double on = boosted ? smoothstep(120.0, 180.0, map) : smoothstep(88.0, 100.0, map);
+            const double share = clampv(rpm / std::max(2000.0, 0.85 * (double)p.revLimit), 0.3, 1.0);
+            c.wmiMap.v[r][k] = (float)std::round(100.0 * on * share * smoothstep(1500.0, 2500.0, rpm));
+        }
+    c.wmiMap.locked = 0;
+    setCurve(c.wmiSpark, {0, 25, 50, 75, 100}, [](double d, const EngineParams&) { return 0.04 * d; }, p);   // 4 deg at full flow
+    setCurve(c.wmiFuel, {0, 25, 50, 75, 100}, [](double d, const EngineParams&) { return -0.05 * d; }, p);   // the methanol's fuel
+    c.icSprayMode = 1; c.icSprayIat = 45; c.icSprayMinTps = 60; c.icSprayMaxTime = 10;
+    c.shiftLight = 1; c.shiftRange = 1500;
+    setCurve(c.shiftRpm, {0, 1, 2, 3, 4, 5, 6}, [](double, const EngineParams& q) { return (double)q.revLimit - 300.0; }, p);
+    c.pitLimiter = 0; c.pitSpeed = 60; c.pitBand = 2; c.pitArmMax = 120; c.pitRetard = 10; c.pitThrottle = 60; c.pitCutMode = 0;
     // ---- knock control
     c.knockControl = 1; c.knockThreshold = 1.0f; c.knockRetardStep = 1.5f; c.knockMaxRetard = 10; c.knockRecover = 1.0f;
     c.knockMinRpm = 1200;
@@ -484,6 +525,8 @@ void generateCalibration(EngineParams& p) {
     // exhaust backpressure against boost: a choked turbine housing (too small A/R) heats the charge, raises the
     // residual gas and the EGT - and blows head gaskets
     c.prot[kProtBackpressure] = {turbo ? 1 : 0, 2.0f, 2.6f, 1.0f, 0.2f, kActBoostReduce};
+    // water / methanol flow switch: measured against expected flow while the ECU asks for it (S4)
+    c.prot[kProtWmi] = {1, 70, 40, 0.5f, 15, turbo ? kActBoostReduce : kActRetard};   // (only while a fitted kit sprays)
     c.limpThrottle = 35; c.limpRpm = 3500; c.protRetard = 5;
 
     // ---- motorsport (Phase 5): all off by default except where a switch arms it; engines built for

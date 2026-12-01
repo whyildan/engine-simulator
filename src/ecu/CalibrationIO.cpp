@@ -254,6 +254,22 @@ const ScalarDef kScalars[] = {
     {"knock_noise_factor", &Calibration::knockNoiseFactor, nullptr}, {"knock_retard_prop", &Calibration::knockRetardProp, nullptr},
     {"knock_learn", nullptr, &Calibration::knockLearn}, {"knock_learn_rate", &Calibration::knockLearnRate, nullptr},
     {"knock_learn_decay", &Calibration::knockLearnDecay, nullptr}, {"knock_min_noise", &Calibration::knockMinNoise, nullptr},
+    // auxiliary outputs (S4)
+    {"fan_mode", nullptr, &Calibration::fanMode}, {"fan_on_c", &Calibration::fanOnC, nullptr}, {"fan_off_c", &Calibration::fanOffC, nullptr},
+    {"fan_ac_min", &Calibration::fanAcMin, nullptr}, {"fan_run_on", &Calibration::fanRunOn, nullptr}, {"fan_idle_up", &Calibration::fanIdleUp, nullptr},
+    {"pump_mode", nullptr, &Calibration::pumpMode}, {"pump_target_bar", &Calibration::pumpTargetBar, nullptr},
+    {"pump_kp", &Calibration::pumpKp, nullptr}, {"pump_ki", &Calibration::pumpKi, nullptr}, {"pump_min_duty", &Calibration::pumpMinDuty, nullptr},
+    {"pump_prime", &Calibration::pumpPrime, nullptr},
+    {"ac_idle_up", &Calibration::acIdleUp, nullptr}, {"ac_iac_step", &Calibration::acIacStep, nullptr}, {"ac_delay", &Calibration::acDelay, nullptr},
+    {"ac_cut_tps", &Calibration::acCutTps, nullptr}, {"ac_cut_time", &Calibration::acCutTime, nullptr}, {"ac_cut_rpm", &Calibration::acCutRpm, nullptr},
+    {"ac_cut_ect", &Calibration::acCutEct, nullptr}, {"ac_min_rpm", &Calibration::acMinRpm, nullptr},
+    {"wmi_enable", nullptr, &Calibration::wmiEnable}, {"wmi_min_ect", &Calibration::wmiMinEct, nullptr},
+    {"ic_spray_mode", nullptr, &Calibration::icSprayMode}, {"ic_spray_iat", &Calibration::icSprayIat, nullptr},
+    {"ic_spray_min_tps", &Calibration::icSprayMinTps, nullptr}, {"ic_spray_max_time", &Calibration::icSprayMaxTime, nullptr},
+    {"shift_light", nullptr, &Calibration::shiftLight}, {"shift_range", &Calibration::shiftRange, nullptr},
+    {"pit_limiter", nullptr, &Calibration::pitLimiter}, {"pit_speed", &Calibration::pitSpeed, nullptr}, {"pit_band", &Calibration::pitBand, nullptr},
+    {"pit_arm_max", &Calibration::pitArmMax, nullptr}, {"pit_retard", &Calibration::pitRetard, nullptr},
+    {"pit_throttle", &Calibration::pitThrottle, nullptr}, {"pit_cut_mode", nullptr, &Calibration::pitCutMode},
 };
 const char* kActKeys[kActCount] = {"warn", "retard", "boost_reduce", "throttle_limit", "fuel_limit", "limp", "shutdown"};
 const char* kLoadModeNames[] = {"speed_density", "alpha_n", "maf", "hybrid"};
@@ -693,6 +709,10 @@ const EngineField kEngineFields[] = {
     EI("egr_cooler", egrCooler), EF("egr_cooler_eff", egrCoolerEff), EI("diesel_inj_system", dieselInjSystem), EF("rail_max_bar", railMaxBar),
     EI("nozzle_holes", nozzleHoles), EF("nozzle_hole_dia_mm", nozzleHoleDia_mm),
     EI("emap_sensor", emapSensor), EI("wideband_pos", widebandPos), EI("knock_sensors", knockSensors), EI("egt_per_cyl", egtPerCyl), EI("egt_post_turbo", egtPostTurbo),
+    // auxiliary hardware (S4)
+    EF("alt_amps", altAmps), EF("fan_w", fanW), EI("ac_fitted", acFitted), EI("wmi_fitted", wmiFitted), EF("wmi_tank_l", wmiTankL),
+    EF("wmi_meth_pct", wmiMethPct), EF("wmi_nozzle_ccmin", wmiNozzleCcMin), EF("wmi_pump_bar", wmiPumpBar),
+    EI("ic_spray_fitted", icSprayFitted), EF("ic_spray_tank_l", icSprayTankL), EF("ic_spray_lmin", icSprayLmin),
     // exhaust
     EI("header", header), EFA("primary_len_mm", primaryLen_mm, kMaxCyl), EF("primary_dia_mm", primaryDia_mm),
     EF("secondary_len_mm", secondaryLen_mm), EF("collector_len_mm", collectorLen_mm), EF("collector_dia_mm", collectorDia_mm),
@@ -880,6 +900,9 @@ bool engineFromJson(const std::string& text, EngineParams& p, EngineMeta& m, std
     // (S7: crankcase ventilation / EVAP - an older file gets what a new engine of its kind has)
     n.ringWear = 0; n.pcvType = -1; n.pcvFault = 0; n.canister_L = -1; n.evapFault = 0;
     n.knockSensors = -1;   // (S3: auto)
+    // (S4: an older file has the stock alternator, size-default fans, none of the extra kits)
+    n.altAmps = 90; n.fanW = 0; n.acFitted = 0; n.wmiFitted = 0; n.wmiTankL = 3; n.wmiMethPct = 50; n.wmiNozzleCcMin = 0; n.wmiPumpBar = 10;
+    n.icSprayFitted = 0; n.icSprayTankL = 2; n.icSprayLmin = 0.5f;
     char* base = reinterpret_cast<char*>(&n);
     for (const EngineField& fd : kEngineFields) {
         const JVal* j = e->get(fd.key);
@@ -925,6 +948,10 @@ bool engineFromJson(const std::string& text, EngineParams& p, EngineMeta& m, std
     n.pcvFault = clampv((int)n.pcvFault, 0, kPcvFaultCount - 1); n.canister_L = clampv(n.canister_L, 0.0f, 5.0f);
     n.evapFault = clampv((int)n.evapFault, 0, kEvapFaultCount - 1);
     n.knockSensors = clampv((int)n.knockSensors, -1, 2);
+    n.altAmps = clampv(n.altAmps, 20.0f, 400.0f); n.fanW = clampv(n.fanW, 0.0f, 2000.0f); n.acFitted = n.acFitted ? 1 : 0;
+    n.wmiFitted = n.wmiFitted ? 1 : 0; n.wmiTankL = clampv(n.wmiTankL, 0.1f, 50.0f); n.wmiMethPct = clampv(n.wmiMethPct, 0.0f, 100.0f);
+    n.wmiNozzleCcMin = clampv(n.wmiNozzleCcMin, 0.0f, 3000.0f); n.wmiPumpBar = clampv(n.wmiPumpBar, 2.0f, 30.0f);
+    n.icSprayFitted = n.icSprayFitted ? 1 : 0; n.icSprayTankL = clampv(n.icSprayTankL, 0.1f, 30.0f); n.icSprayLmin = clampv(n.icSprayLmin, 0.05f, 5.0f);
     n.egrCooler = n.egrCooler ? 1 : 0; n.egrCoolerEff = clampv(n.egrCoolerEff, 0.0f, 0.98f); n.dieselInjSystem = n.dieselInjSystem ? 1 : 0;
     n.railMaxBar = clampv(n.railMaxBar, 200.0f, 3000.0f); n.nozzleHoles = clampv((int)n.nozzleHoles, 1, 12); n.nozzleHoleDia_mm = clampv(n.nozzleHoleDia_mm, 0.05f, 0.40f);
     n.camLayout = (CamLayout)clampv((int)n.camLayout, 0, 2); n.camDrive = (CamDrive)clampv((int)n.camDrive, 0, 2); n.cooling = (Cooling)clampv((int)n.cooling, 0, 1);

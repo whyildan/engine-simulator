@@ -308,6 +308,20 @@ struct EngineParams {
     int32_t transbrake;       // transbrake button held (automatic / auto-clutch gearbox: holds the car)
     int32_t rollingAlsButton; // rolling anti-lag button held
 
+    // ---------------------------------------------------------- auxiliary hardware and switches (S4, sim/Auxiliary.h)
+    float altAmps;            // alternator rating (A at 14 V; about half of it at idle)
+    float fanW;               // radiator fan(s) electrical power at full speed (0 = the size's default)
+    int32_t acFitted;         // A/C compressor on the belt
+    int32_t acSwitch;         // A/C switched on in the cabin (the ECU's A/C request input)
+    int32_t wmiFitted;        // water / methanol injection kit
+    float wmiTankL, wmiMethPct, wmiNozzleCcMin, wmiPumpBar;   // tank, methanol share by volume, nozzle at the pump pressure
+    int32_t wmiRefill;        // incremented by the UI: fill the WMI tank
+    int32_t icSprayFitted;    // water spray on the intercooler core
+    float icSprayTankL, icSprayLmin;   // tank, nozzles' flow
+    int32_t icSprayButton;    // manual spray button held
+    int32_t icSprayRefill;    // incremented by the UI: fill the spray tank
+    int32_t pitButton;        // pit lane speed limiter switch
+
     // ---------------------------------------------------------- exhaust tone / acoustics
     float exhaustRasp;        // turbulent jet noise at the tailpipe (0 = off, 1 = physical estimate)
     float exhaustPunch;       // low-frequency "body" (gas pulse pressure) mixed into the radiated sound

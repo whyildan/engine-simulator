@@ -41,6 +41,7 @@ bool measureBaseMap(const EngineParams& pIn, Calibration& out, BaseMapProgress* 
     EngineParams p = pIn;
     p.vehicle = 0; p.dynoMode = DynoMode::Off; p.ignition = 1; p.starter = 0; p.coldStart = 0;
     p.clutchPedal = 0; p.n2oArm = 0; p.transbrake = 0; p.rollingAlsButton = 0;   // no launch limiter / nitrous on the rig
+    p.acSwitch = 0; p.wmiFitted = 0; p.icSprayFitted = 0; p.pitButton = 0;        // (S4: no A/C, water / methanol, spray)
     p.coolingFan_kmh = 50;    // the default cell fan: the engine bay / intercooler as it runs on the dyno
     p.cal.autoTune = 0; p.cal.closedLoop = 0;
     // the calibration rig measures the bare engine: no knock retard, trims, soft limiter or protection actions
@@ -220,6 +221,9 @@ static uint64_t engineKey(const EngineParams& in) {
     p.refuelRequest = 0; p.refuelType = 0; p.refuelLitres = 0; p.drainRequest = 0;
     p.oilFuelRequest = 0; p.oilFuel_pct = 0; p.canisterRequest = 0; p.canisterLoad_pct = 0;   // (bench state, S7)
     p.knockScopeCyl = 0;   // (UI: the knock scope's cylinder)
+    // S4 auxiliaries (the rig holds the speed: belt loads, the fan, A/C, water / methanol, spray do not change its air)
+    p.altAmps = p.fanW = 0; p.acFitted = p.acSwitch = 0; p.wmiFitted = 0; p.wmiTankL = p.wmiMethPct = p.wmiNozzleCcMin = p.wmiPumpBar = 0;
+    p.wmiRefill = 0; p.icSprayFitted = 0; p.icSprayTankL = p.icSprayLmin = 0; p.icSprayButton = p.icSprayRefill = 0; p.pitButton = 0;
     std::memset(&p.cal.veMap.v, 0, sizeof(p.cal.veMap.v)); std::memset(&p.cal.veTps.v, 0, sizeof(p.cal.veTps.v));
     p.cal.veMap.locked = p.cal.veTps.locked = 0; p.cal.autoTune = 0; p.cal.closedLoop = 0;
     // Phase 3 control settings (trims, knock, idle, boost control, protection) do not change the measured air

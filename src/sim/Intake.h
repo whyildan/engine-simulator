@@ -55,6 +55,8 @@ public:
     Duct& duct(int i) { return ducts_[i]; }
     // nitrous: air-equivalent charge and fuel fed straight into a port, and the charge cooling it causes
     void addPortCharge(int i, double airKg, double fuelKg) { GasNode& g = ports_[i]; g.m += airKg + fuelKg; g.mf += fuelKg; }
+    // S4 water / methanol: fuel and inert vapour into a port
+    void addPortGas(int i, double fuelKg, double inertKg) { GasNode& g = ports_[i]; g.m += fuelKg + inertKg; g.mf += fuelKg; g.mb += inertKg; }
     void setPortCooling(double dK) { portCool_ = clampv(dK, 0.0, 150.0); }
     GasNode& chargeNode() { return charge_; }        // compressor outlet / throttle inlet (boost)
     double throttlePosition() const { return throttlePos_; }

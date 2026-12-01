@@ -103,11 +103,12 @@ int main() {
         EngineParams p = makeCalibratedPreset(0);
         p.cal.closedLoop = 1; p.cal.autoTune = 0; p.cal.ltftLearn = 0; p.cal.clDelay = 1.0f;
         p.canister_L = 0;   // (no purge in this one)
+        p.fanW = 1;         // (S4: the radiator fan cycling on its switch loads the idle through the alternator - out of this one)
         EngineParams maf = p; maf.cal.loadMode = LoadMode::Maf;
-        const Avg ok = run(p, 0, 0.0, 15.0, 3.0, nullptr, &maf);
+        const Avg ok = run(p, 0, 0.0, 25.0, 12.0, nullptr, &maf);   // (a long average: the idle STFT swings)
         maf.pcvFault = kPcvHoseLeak;
         EngineParams sdLeak = p; sdLeak.pcvFault = kPcvHoseLeak;
-        const Avg lk = run(sdLeak, 0, 0.0, 15.0, 3.0, nullptr, &maf);
+        const Avg lk = run(sdLeak, 0, 0.0, 25.0, 12.0, nullptr, &maf);
         std::printf("    MAF: STFT %+.1f %% -> %+.1f %% with the hose cracked\n", ok.stft, lk.stft);
         CHECK(lk.stft - ok.stft > 3.0, "a MAF engine's short-term trim goes positive (%+.1f %%)", lk.stft - ok.stft);
         const Avg sd0 = run(p, 0, 0.0, 12.0, 3.0);

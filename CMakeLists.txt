@@ -57,6 +57,7 @@ add_library(enginesim_core STATIC
   src/sim/Carburetor.cpp
   src/sim/Breathing.cpp
   src/sim/KnockSensor.cpp
+  src/sim/Auxiliary.cpp
   src/sim/Cylinder.cpp
   src/sim/Engine.cpp
   src/sim/Dyno.cpp
@@ -114,6 +115,7 @@ add_executable(enginesim WIN32
   src/ui/CalManager.cpp
   src/ui/Control.cpp
   src/ui/Motorsport.cpp
+  src/ui/AuxOutputs.cpp
   src/ui/Advanced.cpp
   src/ui/EngineFiles.cpp
   src/ui/FileDialog.cpp
@@ -322,3 +324,6 @@ add_executable(evap_pcv_test tests/evap_pcv_test.cpp)
 target_link_libraries(evap_pcv_test PRIVATE enginesim_core)
 add_executable(knock_test tests/knock_test.cpp)
 target_link_libraries(knock_test PRIVATE enginesim_core)
+
+add_executable(aux_test tests/aux_test.cpp)
+target_link_libraries(aux_test PRIVATE enginesim_core)

@@ -43,7 +43,7 @@ const char* chargeTempModeNames();
 
 // engine protection (Phase 3): one rule per monitored condition
 enum ProtId : int { kProtOverRev, kProtOverboost, kProtCoolant, kProtOilTemp, kProtOilPress, kProtFuelPress, kProtLean,
-                    kProtKnock, kProtEgt, kProtSensor, kProtBackpressure, kProtCount };
+                    kProtKnock, kProtEgt, kProtSensor, kProtBackpressure, kProtWmi, kProtCount };
 enum ProtAction : int { kActWarn, kActRetard, kActBoostReduce, kActThrottleLimit, kActFuelLimit, kActLimp, kActShutdown, kActCount };
 struct ProtRule {
     int32_t enabled;
@@ -281,16 +281,61 @@ struct Calibration {
     float knockLearnDecay;  // deg/s the learned retard of the cell in use gives back while it stays clean
     Table2D knockLearned;   // learned retard deg over rpm x MAP
     float knockMinNoise;    // level: a sensor quieter than this above 2000 rpm is taken as failed
+
+    // ---- auxiliary outputs (S4, sim/Auxiliary.h)
+    // radiator fan: 0 the thermal switch on the radiator (not the ECU), 1 ECU on / off, 2 ECU PWM over coolant
+    int32_t fanMode;
+    float fanOnC, fanOffC;  // on / off mode: switch points
+    Curve1D fanDuty;        // PWM mode: duty % over coolant C
+    float fanAcMin;         // % the fan runs at least while the A/C compressor runs
+    float fanRunOn;         // s the fan keeps running after the key goes off while the coolant is hot
+    float fanIdleUp;        // idle valve opening added for the fan's load at full speed (0..1)
+    // fuel pump: 0 relay (full speed), 1 duty over injector duty, 2 closed loop on the fuel pressure sensor (electronic
+    // returnless: the pump speed holds the pressure, no regulator - a small bleed keeps fuel moving)
+    int32_t pumpMode;
+    Curve1D pumpDuty;       // % over injector duty %
+    float pumpTargetBar;    // closed loop: pressure across the injectors (bar)
+    float pumpKp, pumpKi;   // % per bar, % per bar s
+    float pumpMinDuty;      // %
+    float pumpPrime;        // s at full speed after key on
+    // A/C: the request switch -> idle up first, the compressor clutch after a delay; cut on full throttle, high
+    // revs, a hot engine, revs falling towards a stall
+    float acIdleUp;         // rpm added to the idle target
+    float acIacStep;        // idle valve opening added (feed-forward, 0..1)
+    float acDelay;          // s from the request to the clutch
+    float acCutTps;         // % throttle that cuts the compressor
+    float acCutTime;        // s it stays cut after the throttle comes back
+    float acCutRpm, acCutEct, acMinRpm;
+    // water / methanol injection: duty over rpm x MAP, a spark advance and fuel trim over the duty, the flow switch
+    // protection (kProtWmi)
+    int32_t wmiEnable;
+    Table2D wmiMap;         // duty % over rpm x MAP
+    Curve1D wmiSpark;       // deg added over duty %
+    Curve1D wmiFuel;        // fuel % over duty % (the methanol's own fuel)
+    float wmiMinEct;        // C
+    // intercooler spray: 0 manual button only, 1 automatic (IAT over the threshold under load, for at most a burst)
+    int32_t icSprayMode;
+    float icSprayIat, icSprayMinTps, icSprayMaxTime;
+    // shift light: shift rpm by gear (gear 0 / no gear sensor: the first point), 5 stages over the range below it, the
+    // lights flash at the shift point
+    int32_t shiftLight;
+    Curve1D shiftRpm;
+    float shiftRange;
+    // pit lane speed limiter (Haltech style): armed by its switch below pitArmMax, ignition (or fuel) cut ramping over
+    // +-pitBand around the speed limit, retard while held, a DBW throttle cap
+    int32_t pitLimiter;
+    float pitSpeed, pitBand, pitArmMax, pitRetard, pitThrottle;
+    int32_t pitCutMode;     // 0 spark cut, 1 fuel cut
 };
 
 // table identities (UI / files)
 enum CalTableId : int { kCalVeMap, kCalVeTps, kCalLambda, kCalIgnition, kCalLtft, kCalBoostTarget, kCalVtc, kCalDieselFuel, kCalSoi, kCalEgr, kCalRail,
-                        kCalInjTiming, kCalPurge, kCalKnockThr, kCalKnockLearn, kCalTableCount };
+                        kCalInjTiming, kCalPurge, kCalKnockThr, kCalKnockLearn, kCalWmi, kCalTableCount };
 enum CalCurveId : int { kCalCrankAfr, kCalWarmup, kCalAccel, kCalIatFuel, kCalIatSpark, kCalEctSpark, kCalDeadTime,
                         kCalIdleTarget, kCalDbwMap, kCalBoostGear, kCalTcSlip, kCalDwell, kCalTqGear, kCalGearRev,
                         kCalGearSpark, kCalFlexFuel, kCalFlexSpark, kCalFlexCold, kCalFlexKnock, kCalGlowPreheat,
                         kCalChargeBias, kCalFuelTemp, kCalDeadPress, kCalShortPulse, kCalKnockWinStart, kCalKnockWinWidth,
-                        kCalCurveCount };
+                        kCalFanDuty, kCalPumpDuty, kCalWmiSpark, kCalWmiFuel, kCalShiftRpm, kCalCurveCount };
 // what the launch / shift limiters are doing (telemetry)
 enum LaunchState : int { kLaunchOff, kLaunch2Step, kLaunch3Step, kLaunchFlatShift, kLaunchShiftCut, kLaunchRollingAls, kLaunchStateCount };
 const char* launchStateName(int s);

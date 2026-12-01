@@ -70,6 +70,8 @@ private:
     // Phase 3 (Control.cpp)
     void tabFuelTrims();
     void tabPurge();         // Fuel Tuning > EVAP purge (S7)
+    void tabAux();           // Engine Control > Aux outputs (S4)
+    void tabPitLimiter();    // Engine Control > Pit limiter (S4)
     void tabKnock();
     void tabBoostControl();
     // Phase 5: motorsport
