@@ -2,6 +2,7 @@
 // parameters to the simulation thread, so every change is heard immediately.
 #include "sim/Fuel.h"
 #include "sim/Carburetor.h"
+#include "sim/MechInjection.h"
 #include "sim/Breathing.h"
 #include "sim/Scavenge.h"
 #include "ui/App.h"
@@ -732,10 +733,14 @@ void App::panelFuelIntake() {
     int fs = (int)p_.fuelSystem;
     ImGui::RadioButton("Fuel injection (EFI)", &fs, 0); ImGui::SameLine();
     ImGui::RadioButton("Carburetor", &fs, 1); ImGui::SameLine();
-    ImGui::RadioButton("Diesel (direct injection)", &fs, 2);
+    ImGui::RadioButton("Diesel (direct injection)", &fs, 2); ImGui::SameLine();
+    ImGui::RadioButton("Mechanical injection", &fs, 3);
     Help("Diesel: the fuel is injected into the cylinder near top dead centre and lights by itself in the hot\n"
          "compressed air (needs a high compression ratio, ~16-22:1). No throttle: the load is the amount of fuel.\n"
-         "Switching fills the tank with the matching fuel.");
+         "Switching fills the tank with the matching fuel.\n"
+         "Mechanical injection: Bosch K / KE-Jetronic, Hilborn constant flow or a Kugelfischer plunger pump - the hardware\n"
+         "meters the fuel, not the ECU's pulses.");
+    if (fs == 3 && p_.fuelSystem != FuelSystem::Mechanical) applyMechType(p_, p_.mechType);
     if ((FuelSystem)fs != p_.fuelSystem) {
         const bool toDiesel = (FuelSystem)fs == FuelSystem::DieselDI;
         if (toDiesel && !isDieselFuel(p_.fuelType)) p_.fuelType = kFuelDiesel;
@@ -783,6 +788,8 @@ void App::panelFuelIntake() {
                     tel_.ignDelayDeg, tel_.smokeLimited ? "SMOKE LIMITED" : "");
         if (p_.compression < 15.0f)
             ImGui::TextColored(ImVec4(1, 0.75f, 0.35f, 1), "Compression %.1f:1 is low for a diesel - it may not light (16-22:1 typical).", p_.compression);
+    } else if (p_.fuelSystem == FuelSystem::Mechanical) {
+        panelMechFuel();
     } else if (p_.fuelSystem == FuelSystem::EFI) {
         Combo("Injection", &p_.injection, "Port injection\0Throttle body injection\0");
         SliderF("Injector size", &p_.injector_ccmin, 60, 1200, "%.0f cc/min", "Too small = runs lean at high rpm (watch injector duty).");

@@ -42,6 +42,11 @@ bool measureBaseMap(const EngineParams& pIn, Calibration& out, BaseMapProgress* 
     p.vehicle = 0; p.dynoMode = DynoMode::Off; p.ignition = 1; p.starter = 0; p.coldStart = 0;
     p.clutchPedal = 0; p.n2oArm = 0; p.transbrake = 0; p.rollingAlsButton = 0;   // no launch limiter / nitrous on the rig
     p.acSwitch = 0; p.wmiFitted = 0; p.icSprayFitted = 0; p.pitButton = 0;        // (S4: no A/C, water / methanol, spray)
+    // (E2: a Kugelfischer engine on the rig is fuelled by port injectors - the rig sets the VE it fuels on directly)
+    if (p.fuelSystem == FuelSystem::Mechanical) {
+        p.fuelSystem = FuelSystem::EFI; p.injection = Injection::Port;
+        p.injector_ccmin = std::max(p.injector_ccmin, (float)(ThermalModel::ratedFuelPowerW(p) / 43e6 / 0.745 * 60e3 / std::max(1, (int)p.cylinders) * 1.6));
+    }
     p.coolingFan_kmh = 50;    // the default cell fan: the engine bay / intercooler as it runs on the dyno
     p.cal.autoTune = 0; p.cal.closedLoop = 0;
     // the calibration rig measures the bare engine: no knock retard, trims, soft limiter or protection actions
@@ -223,6 +228,7 @@ static uint64_t engineKey(const EngineParams& in) {
     p.knockScopeCyl = 0;   // (UI: the knock scope's cylinder)
     // S4 auxiliaries (the rig holds the speed: belt loads, the fan, A/C, water / methanol, spray do not change its air)
     p.altAmps = p.fanW = 0; p.acFitted = p.acSwitch = 0; p.wmiFitted = 0; p.wmiTankL = p.wmiMethPct = p.wmiNozzleCcMin = p.wmiPumpBar = 0;
+    p.mechMixture = 0; p.mechResidualLeak = 0; p.mechPumpCc = p.mechNozzle = p.mechPill_in = p.mechLeanOutRpm = 0;   // (E2 fuel metering)
     p.wmiRefill = 0; p.icSprayFitted = 0; p.icSprayTankL = p.icSprayLmin = 0; p.icSprayButton = p.icSprayRefill = 0; p.pitButton = 0;
     std::memset(&p.cal.veMap.v, 0, sizeof(p.cal.veMap.v)); std::memset(&p.cal.veTps.v, 0, sizeof(p.cal.veTps.v));
     p.cal.veMap.locked = p.cal.veTps.locked = 0; p.cal.autoTune = 0; p.cal.closedLoop = 0;
@@ -271,7 +277,7 @@ EngineParams makeCalibratedPreset(int idx) {
     {
         std::lock_guard<std::mutex> lk(mx);
         auto it = cache.find(idx);
-        if (it != cache.end()) { p.cal.veMap = it->second.veMap; p.cal.veTps = it->second.veTps; return p; }
+        if (it != cache.end()) { p.cal.veMap = it->second.veMap; p.cal.veTps = it->second.veTps; mechCamFromVe(p, p.cal); return p; }
     }
     if (!baseMapApplies(p)) return p;   // a diesel fuels by quantity, a carburettor by its venturi: no VE rig run
     Calibration c = p.cal;
@@ -284,6 +290,7 @@ EngineParams makeCalibratedPreset(int idx) {
         cache[idx] = c;
     }
     p.cal.veMap = c.veMap; p.cal.veTps = c.veTps;
+    mechCamFromVe(p, p.cal);
     return p;
 }
 

@@ -12,6 +12,7 @@
 #include "sim/Breathing.h"
 #include "sim/KnockSensor.h"
 #include "sim/Auxiliary.h"
+#include "sim/MechInjection.h"
 #include "ecu/Sensors.h"
 #include "ecu/Ecu.h"
 #include "audio/Filters.h"
@@ -106,6 +107,7 @@ public:
         intake.setFuel(fuel_);
         breath.carry(o.breath);
         aux = o.aux; wmiRefillSeen_ = o.wmiRefillSeen_; sprayRefillSeen_ = o.sprayRefillSeen_;
+        mech = o.mech; mech.setup(p_, nPorts_, geom_.Vd);
     }
     // crankcase ventilation and evaporative emissions (S7): blow-by, the crankcase, the oil's fuel, PCV, canister purge
     Breathing breath;
@@ -114,6 +116,8 @@ public:
     // auxiliary hardware the ECU drives (S4): alternator / electrical loads, fan, fuel pump speed, A/C, water / methanol,
     // intercooler spray
     Auxiliary aux;
+    // mechanical injection (E2): K / KE-Jetronic, Hilborn, Kugelfischer - meters the fuel without the ECU's pulses
+    MechInjection mech;
     double mafExtraKgs() const { return mafExtra_; }   // air through the breather the MAF has measured (kg/s)
     // fuel temperature at the injectors / float bowl (S1), C, and what it does to the metered mass: an orifice passes
     // m = Cd A sqrt(2 rho dp), so the mass follows the square root of the density (1 at the 20 C injector data)

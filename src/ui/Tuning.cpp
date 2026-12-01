@@ -24,7 +24,9 @@ void App::startBaseMap(bool force) {
     }
     if (!baseMapApplies(p_)) {
         // a carburettor meters the fuel itself from the air through its venturi: the VE maps do not fuel it
-        baseMapInfo_ = "carburettor: no base map needed (the carburettor meters the fuel; the VE maps are not used to fuel)";
+        baseMapInfo_ = p_.fuelSystem == FuelSystem::Mechanical
+            ? "mechanical injection: no base map needed (the injection system meters the fuel; the VE maps are not used to fuel)"
+            : "carburettor: no base map needed (the carburettor meters the fuel; the VE maps are not used to fuel)";
         bmKeyApplied_ = airPathKey(p_); bmVeApplied_ = p_.cal.veMap; bmTpsApplied_ = p_.cal.veTps; bmStale_ = false;
         return;
     }
@@ -33,6 +35,7 @@ void App::startBaseMap(bool force) {
         if (loadCachedBaseMap(p_, c)) {
             if (!p_.cal.veMap.locked) std::memcpy(p_.cal.veMap.v, c.veMap.v, sizeof(c.veMap.v));
             if (!p_.cal.veTps.locked) std::memcpy(p_.cal.veTps.v, c.veTps.v, sizeof(c.veTps.v));
+            if (p_.fuelSystem == FuelSystem::Mechanical) mechCamFromVe(p_, p_.cal);   // (E2: the Kugelfischer cam)
             baseMapInfo_ = "measured base map (from cache)";
             bmKeyApplied_ = airPathKey(p_); bmVeApplied_ = p_.cal.veMap; bmTpsApplied_ = p_.cal.veTps; bmStale_ = false;
             return;
@@ -69,6 +72,7 @@ void App::pollBaseMap() {
         std::memcpy(p_.cal.veMap.v, bmResult_.veMap.v, sizeof(bmResult_.veMap.v));
     if (same && std::memcmp(&p_.cal.veTps.v, &bmTpsBefore_.v, sizeof(bmTpsBefore_.v)) == 0 && !p_.cal.veTps.locked)
         std::memcpy(p_.cal.veTps.v, bmResult_.veTps.v, sizeof(bmResult_.veTps.v));
+    if (same && p_.fuelSystem == FuelSystem::Mechanical) mechCamFromVe(p_, p_.cal);   // (E2: the Kugelfischer cam)
     if (same && calMeta_.name.empty()) calSaved_ = p_.cal;   // an unsaved base calibration is not "modified" by its own base map
     baseMapInfo_ = same ? "measured base map applied" : "base map discarded (engine changed meanwhile)";
     if (same) { bmKeyApplied_ = airPathKey(p_); bmVeApplied_ = p_.cal.veMap; bmTpsApplied_ = p_.cal.veTps; bmStale_ = false; }

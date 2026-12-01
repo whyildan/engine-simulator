@@ -701,6 +701,8 @@ const EngineField kEngineFields[] = {
     EI("carb_type", carbType), EF("float_level_mm", floatLevel_mm), EF("air_bleed", airBleed), EF("power_valve_kpa", powerValve_kPa),
     EF("power_enrich", powerEnrich), EF("secondary_open", secondaryOpen), EF("cv_depression_kpa", cvDepression_kPa),
     EF("cv_damper_s", cvDamper_s), EF("needle", needle), EF("slide_cutaway", slideCutaway), EI("carb_heat", carbHeat),
+    EI("mech_type", mechType), EF("mech_mixture", mechMixture), EI("mech_residual_leak", mechResidualLeak), EF("mech_pump_cc", mechPumpCc),
+    EF("mech_nozzle", mechNozzle), EF("mech_pill_in", mechPill_in), EF("mech_leanout_rpm", mechLeanOutRpm),
     EI("fuel_type", fuelType), EI("flex_sensor", flexSensor),
     EF("ring_wear", ringWear), EI("pcv_type", pcvType), EI("pcv_fault", pcvFault), EF("canister_l", canister_L),
     EI("evap_fault", evapFault),
@@ -897,6 +899,7 @@ bool engineFromJson(const std::string& text, EngineParams& p, EngineMeta& m, std
     // (E1: carburettor type and circuits - an older file's carburettor is the generic all-barrels-together one)
     n.carbType = 0; n.floatLevel_mm = 10; n.airBleed = 1; n.powerValve_kPa = 22; n.powerEnrich = 0.15f; n.secondaryOpen = 0.6f;
     n.cvDepression_kPa = 1.5f; n.cvDamper_s = 0.15f; n.needle = 1; n.slideCutaway = 2.5f; n.carbHeat = 0;
+    n.mechType = 0; n.mechMixture = 1; n.mechResidualLeak = 0; n.mechPumpCc = 0; n.mechNozzle = 0; n.mechPill_in = 0; n.mechLeanOutRpm = 0;
     // (S7: crankcase ventilation / EVAP - an older file gets what a new engine of its kind has)
     n.ringWear = 0; n.pcvType = -1; n.pcvFault = 0; n.canister_L = -1; n.evapFault = 0;
     n.knockSensors = -1;   // (S3: auto)
@@ -948,6 +951,10 @@ bool engineFromJson(const std::string& text, EngineParams& p, EngineMeta& m, std
     n.pcvFault = clampv((int)n.pcvFault, 0, kPcvFaultCount - 1); n.canister_L = clampv(n.canister_L, 0.0f, 5.0f);
     n.evapFault = clampv((int)n.evapFault, 0, kEvapFaultCount - 1);
     n.knockSensors = clampv((int)n.knockSensors, -1, 2);
+    n.fuelSystem = (FuelSystem)clampv((int)n.fuelSystem, 0, 3);
+    n.mechType = clampv((int)n.mechType, 0, 4); n.mechMixture = clampv(n.mechMixture, 0.5f, 1.6f); n.mechResidualLeak = n.mechResidualLeak ? 1 : 0;
+    n.mechPumpCc = clampv(n.mechPumpCc, 0.0f, 60.0f); n.mechNozzle = clampv(n.mechNozzle, 0.0f, 60.0f);
+    n.mechPill_in = clampv(n.mechPill_in, 0.0f, 0.25f); n.mechLeanOutRpm = clampv(n.mechLeanOutRpm, 0.0f, 15000.0f);
     n.altAmps = clampv(n.altAmps, 20.0f, 400.0f); n.fanW = clampv(n.fanW, 0.0f, 2000.0f); n.acFitted = n.acFitted ? 1 : 0;
     n.wmiFitted = n.wmiFitted ? 1 : 0; n.wmiTankL = clampv(n.wmiTankL, 0.1f, 50.0f); n.wmiMethPct = clampv(n.wmiMethPct, 0.0f, 100.0f);
     n.wmiNozzleCcMin = clampv(n.wmiNozzleCcMin, 0.0f, 3000.0f); n.wmiPumpBar = clampv(n.wmiPumpBar, 2.0f, 30.0f);

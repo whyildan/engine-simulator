@@ -78,6 +78,13 @@ const LogChannel kChannels[] = {
     {"wmi_level",    "Water / methanol tank", "L",   "Aux", [](const Telemetry& t) { return t.wmiLevelL; }},
     {"shift_stage",  "Shift light stage", "",        "Aux", [](const Telemetry& t) { return t.shiftFlash ? 6.0f : (float)t.shiftStage; }},
     {"pit_active",   "Pit limiter holding", "",      "Aux", [](const Telemetry& t) { return t.pitActive ? 1.0f : 0.0f; }},
+    // E2 mechanical injection
+    {"mech_system",  "Mech. injection system pressure", "bar", "Fuel", [](const Telemetry& t) { return t.mechSystemBar; }},
+    {"mech_control", "K-Jetronic control pressure", "bar", "Fuel", [](const Telemetry& t) { return t.mechControlBar; }},
+    {"mech_plate",   "Sensor plate lift", "%",       "Fuel", [](const Telemetry& t) { return t.mechPlate * 100.0f; }},
+    {"mech_eha",     "KE actuator current", "mA",    "Fuel", [](const Telemetry& t) { return t.mechEhaMa; }},
+    {"mech_fv_duty", "Lambda-K frequency valve", "%", "Fuel", [](const Telemetry& t) { return t.mechFreqDuty * 100.0f; }},
+    {"mech_stroke",  "Plunger delivery", "mm3",      "Fuel", [](const Telemetry& t) { return t.mechDeliveryMm3; }},
     {"knock_retard", "Knock retard (max)",  "deg",   "Ignition", knockRetardMax},
     {"soft_cut",     "Soft limiter cut",    "%",     "Ignition", [](const Telemetry& t) { return t.cutFraction * 100.0f; }},
     {"limiter",      "Rev limiter",         "on",    "Ignition", [](const Telemetry& t) { return t.limiter ? 1.0f : 0.0f; }},

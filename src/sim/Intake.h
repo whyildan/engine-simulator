@@ -47,6 +47,17 @@ public:
     void setBowlTemp(double c) { bowlC_ = c; }
     void setAccel(double a) { accel_ = a; }
     const CarbTelemetry& carbTel() const { return carb_.tel; }
+    // mechanical injection (E2, MechInjection): continuous spray per port (kg/s), the cold start valve into the plenum,
+    // the auxiliary air device's extra idle air (0..1), a timed plunger delivery (Kugelfischer: kg over durS)
+    void setMechRates(const std::vector<double>& r) { mechRate_ = r; }
+    void setMechColdStart(double kgs) { mechCold_ = std::max(0.0, kgs); }
+    void setMechAuxAir(double a) { mechAux_ = clampv(a, 0.0, 1.0); }
+    void mechPulse(int port, double kg, double durS) {
+        if (port < 0 || port >= (int)mechPend_.size() || kg <= 0) return;
+        mechPend_[port] += kg; mechPulseRate_[port] = mechPend_[port] / std::max(1e-4, durS);
+    }
+    // fresh air through the throttle(s) averaged since the last call (kg/s) - a K-Jetronic's sensor plate meters it
+    double takeFreshAir() { const double a = freshT_ > 0 ? freshAcc_ / freshT_ : 0.0; freshAcc_ = freshT_ = 0; return a; }
 
     GasNode& port(int i) { return ports_[i]; }
     // two-stroke: the intake tract from the reed / inlet port to the air box is 1D gas dynamics (Duct.h), one per
@@ -126,6 +137,8 @@ private:
     double iac_ = 0.35;
     double sprayRate_ = 1e-3;          // kg/s an open injector delivers right now
     double carbSupply_ = 1.0;
+    std::vector<double> mechRate_, mechPend_, mechPulseRate_;
+    double mechCold_ = 0, mechAux_ = 0, freshAcc_ = 0, freshT_ = 0;
     Carburetor carb_;
     double bowlC_ = 25, accel_ = 0, prevSec_ = 0;
     double inletT_ = 298, cold_ = 0;

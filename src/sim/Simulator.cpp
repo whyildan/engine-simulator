@@ -247,6 +247,17 @@ void Simulator::render(float* out, int frames) {
         t.spray = a.sprayKgs > 0.0; t.sprayLevelL = (float)a.sprayLevelL; t.sprayKw = (float)(e.boost.sprayW * 1e-3);
         t.shiftStage = e.ecu.shiftStage; t.shiftFlash = e.ecu.shiftFlash; t.shiftRpm = (float)e.ecu.shiftRpmNow; t.pitActive = e.ecu.pitActive;
     }
+    {
+        const MechTelemetry& m = e.mech.tel;
+        t.mech = e.params().fuelSystem == FuelSystem::Mechanical; t.mechType = e.params().mechType;
+        t.mechSystemBar = (float)m.systemBar; t.mechControlBar = (float)m.controlBar; t.mechPlate = (float)m.plateLift;
+        t.mechRichness = (float)m.richness; t.mechEhaMa = (float)e.ecu.cmd.ehaMa; t.mechFreqDuty = (float)e.ecu.cmd.freqDuty;
+        t.mechNozzleLh = (float)m.nozzleLh; t.mechBypassLh = (float)m.bypassLh; t.mechPumpLh = (float)m.pumpLh; t.mechLeanOut = (float)m.leanOut;
+        t.mechDeliveryMm3 = (float)m.deliveryMm3; t.mechFuelGs = (float)m.fuelGs; t.mechAuxAir = (float)m.auxAir; t.mechVapour = (float)m.vapour;
+        t.mechColdLeftS = (float)m.coldStartLeftS; t.mechColdStart = m.coldStart > 0.5; t.mechGovRpm = (float)e.mech.governorRpm();
+        t.mechPumpCc = (float)m.pumpCc; t.mechNozzleNo = (float)m.nozzleNo; t.mechPillIn = (float)m.pillIn; t.mechLeanOutBar = (float)m.leanOutBar;
+        t.mechCamMm3 = (float)tableLookup(e.ecu.cal().mechCam, e.mech.governorRpm(), e.intake.throttlePosition() * 100.0);
+    }
     t.ecuTrim = (float)e.ecu.trim; t.ecuWarmup = (float)e.ecu.warmup; t.ecuDeadMs = (float)e.ecu.deadComp_ms;
     t.ecuFlowComp = (float)e.ecu.flowComp; t.ecuMap = (float)e.ecu.mapUsed; t.closedLoop = e.ecu.closedLoop;
     t.ecuChargeC = (float)(e.ecu.chargeTempK - 273.15); t.ecuChargeBias = (float)e.ecu.chargeBiasPct;

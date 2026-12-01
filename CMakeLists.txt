@@ -58,6 +58,7 @@ add_library(enginesim_core STATIC
   src/sim/Breathing.cpp
   src/sim/KnockSensor.cpp
   src/sim/Auxiliary.cpp
+  src/sim/MechInjection.cpp
   src/sim/Cylinder.cpp
   src/sim/Engine.cpp
   src/sim/Dyno.cpp
@@ -116,6 +117,7 @@ add_executable(enginesim WIN32
   src/ui/Control.cpp
   src/ui/Motorsport.cpp
   src/ui/AuxOutputs.cpp
+  src/ui/MechInjectionUi.cpp
   src/ui/Advanced.cpp
   src/ui/EngineFiles.cpp
   src/ui/FileDialog.cpp
@@ -327,3 +329,5 @@ target_link_libraries(knock_test PRIVATE enginesim_core)
 
 add_executable(aux_test tests/aux_test.cpp)
 target_link_libraries(aux_test PRIVATE enginesim_core)
+add_executable(mech_injection_test tests/mech_injection_test.cpp)
+target_link_libraries(mech_injection_test PRIVATE enginesim_core)

@@ -14,6 +14,7 @@
 #include "ui/Widgets.h"
 #include "sim/Health.h"
 #include "sim/Carburetor.h"
+#include "sim/MechInjection.h"
 #include "sim/Breathing.h"
 #include "imgui.h"
 #include <algorithm>
@@ -90,7 +91,7 @@ struct FmPipe {
 };
 enum CompKind { CkFilter, CkCompressor, CkBlower, CkIntercooler, CkBov, CkThrottle, CkCarb, CkPlenum, CkAirbox, CkHead, CkHeader,
                 CkTurbine, CkWastegate, CkCat, CkMuffler, CkTail, CkEgrValve, CkEgrCooler, CkReed, CkCrankcase, CkChamber, CkInjPump,
-                CkSeqValve, CkPcv, CkCanister, CkWmi };   // (S7: the PCV valve, the EVAP canister + purge valve)   // (CkSeqValve: a sequential pair's control valve - unit 1 exhaust, 2 intake)
+                CkSeqValve, CkPcv, CkCanister, CkWmi, CkMechInj };   // (S7: the PCV valve, the EVAP canister + purge valve)   // (CkSeqValve: a sequential pair's control valve - unit 1 exhaust, 2 intake)
 struct FmComp {
     int kind = 0, part = -1;   // FlowPart for the health colour (-1: none)
     Pt c;                       // centre
@@ -111,6 +112,7 @@ struct FmLayout {
     float hx0 = 0.6f, hx1 = 0.95f, uF = 0.04f, uC = 0.13f, uIC = 0.3f, uBov = 0.38f, uThr = 0.45f, uT = 0.13f, uWg = 0.2f;
     float vIn = 0.13f, vPl0 = 0.05f, vPl1 = 0.21f, vHd0 = 0.37f, vHd1 = 0.57f, vCol = 0.72f, vTail = 0.90f, vRail = 0.29f;
     bool boosted = false, turbo = false, blower = false, ic = false, bov = false, itb = false, carb = false, rotary = false, efiPort = false;
+    bool mech = false;   // mechanical injection (E2): distributor / pump right of the engine, a line per cylinder
     bool diesel = false, cr = false, vgt = false, egr = false, egrCooler = false, two = false, tsPipe = false;
     bool twin = false, seq = false;            // twin turbos (seq: a sequential pair)
     bool split = false;                        // parallel twins: each group of cylinders to its own turbo
@@ -132,6 +134,7 @@ FmLayout buildLayout(const EngineParams& p) {
     L.bov = (L.turbo && p.bov) || (L.blower && p.scBypass);
     L.itb = p.itb != 0;
     L.carb = p.fuelSystem == FuelSystem::Carburetor;
+    L.mech = p.fuelSystem == FuelSystem::Mechanical;
     L.rotary = isRotary(p);
     L.diesel = isDiesel(p);
     L.efiPort = p.fuelSystem == FuelSystem::EFI && p.injection == Injection::Port;
@@ -279,6 +282,11 @@ FmLayout buildLayout(const EngineParams& p) {
     // diesel injection: a common rail over the cylinders fed by its high-pressure pump, or a cam-driven injection pump
     if (L.diesel)
         comp(CkInjPump, -1, Pt{L.hx1 + 0.045f, L.vRail}, 2.4f, 1.6f, L.cr ? "High-pressure pump" : "Injection pump", App::kFuelTuning, "fuel_sys", 1);
+    // mechanical injection (E2): the K-Jetronic fuel distributor (its sensor plate meters the air ahead of the throttle),
+    // the Hilborn pump and barrel valve, the Kugelfischer inline pump - a line to each cylinder
+    if (L.mech)
+        comp(CkMechInj, -1, Pt{L.hx1 + 0.045f, L.vRail}, 2.4f, 1.6f, mechIsCis(p.mechType) ? "Fuel distributor" : p.mechType == (int)MechType::Hilborn ? "Hilborn pump" : "Kugelfischer pump",
+             App::kEngineControl, "mech", 1);
 
     // ---- exhaust: primaries -> collector (header) -> turbine / wastegate -> downpipe -> cat -> muffler -> tail
     const float pDia = std::max(20.0f, p.primaryDia_mm), cDia = std::max(30.0f, p.collectorDia_mm), dDia = std::max(30.0f, p.pipeDia_mm);
@@ -370,7 +378,7 @@ uint64_t layoutKey(const EngineParams& p) {
     uint64_t k = (uint64_t)p.cylinders;
     k = k * 7 + (uint64_t)p.induction; k = k * 5 + (uint64_t)p.scType; k = k * 3 + (uint64_t)(p.intercooler != 0);
     k = k * 3 + (uint64_t)(p.bov != 0); k = k * 3 + (uint64_t)(p.scBypass != 0); k = k * 3 + (uint64_t)(p.itb != 0);
-    k = k * 3 + (uint64_t)p.fuelSystem; k = k * 3 + (uint64_t)(p.cat != 0); k = k * 8 + (uint64_t)p.muffler; k = k * 3 + (uint64_t)isRotary(p);
+    k = k * 4 + (uint64_t)p.fuelSystem; k = k * 5 + (uint64_t)p.mechType; k = k * 3 + (uint64_t)(p.cat != 0); k = k * 8 + (uint64_t)p.muffler; k = k * 3 + (uint64_t)isRotary(p);
     k = k * 3 + (uint64_t)isTwoStroke(p); k = k * 3 + (uint64_t)(p.tsPipe != 0); k = k * 3 + (uint64_t)(p.vgt != 0);
     k = k * 3 + (uint64_t)(p.egrValveDia_mm > 0); k = k * 3 + (uint64_t)(p.egrCooler != 0); k = k * 3 + (uint64_t)(p.dieselInjSystem != 0);
     k = k * 3 + (uint64_t)(p.turboCount >= 2); k = k * 3 + (uint64_t)(p.twinMode != 0);
@@ -871,6 +879,42 @@ void App::panelFlowMap() {
             card(a, b, 3, rgba(0.85f, 0.70f, 0.30f, 0.9f), bw, rgba(0.85f, 0.70f, 0.30f, 0.06f));
             dl->AddCircle(ImVec2(a.x + (b.x - a.x) * 0.3f, c.y), (b.y - a.y) * 0.28f, rgba(0.85f, 0.70f, 0.30f, 0.9f), 12, 1.4f);
             break;
+        case CkMechInj: {
+            const ImU32 fc = rgba(0.85f, 0.70f, 0.30f, 0.9f);
+            card(a, b, 3, fc, bw, rgba(0.85f, 0.70f, 0.30f, 0.06f));
+            const float w = b.x - a.x, h = b.y - a.y;
+            if (mechIsCis(p.mechType)) {
+                // the sensor plate on its lever (tilting up with the lift) next to the distributor's plunger barrel
+                const ImVec2 piv(a.x + w * 0.12f, c.y + h * 0.18f);
+                const float ang = -0.9f * clampv(tel_.mechPlate, 0.0f, 1.15f);
+                dl->AddLine(piv, ImVec2(piv.x + std::cos(ang) * w * 0.4f, piv.y + std::sin(ang) * w * 0.4f), kText, 2.0f);
+                dl->AddRect(ImVec2(a.x + w * 0.62f, a.y + h * 0.18f), ImVec2(a.x + w * 0.82f, b.y - h * 0.18f), fc, 2.0f, 0, 1.3f);
+                const float lift = clampv(tel_.mechPlate, 0.0f, 1.0f);
+                dl->AddRectFilled(ImVec2(a.x + w * 0.65f, b.y - h * 0.22f - lift * h * 0.45f), ImVec2(a.x + w * 0.79f, b.y - h * 0.22f), fc, 1.0f);
+                if (tel_.mechColdStart) dl->AddCircle(c, std::min(w, h) * 0.62f, levelCol(kHealthWarn), 20, 1.5f);
+            } else if (p.mechType == (int)MechType::Hilborn) {
+                // the gear pump (two meshing gears, turning with the engine) and the barrel valve
+                const float r = h * 0.24f, t = (float)ImGui::GetTime() * clampv(tel_.rpm / 600.0f, 0.0f, 12.0f);
+                const ImVec2 g0(a.x + w * 0.28f, c.y), g1(a.x + w * 0.28f + r * 1.8f, c.y);
+                dl->AddCircle(g0, r, fc, 10, 1.3f); dl->AddCircle(g1, r, fc, 10, 1.3f);
+                dl->AddLine(g0, ImVec2(g0.x + std::cos(t) * r, g0.y + std::sin(t) * r), fc, 1.3f);
+                dl->AddLine(g1, ImVec2(g1.x - std::cos(t) * r, g1.y - std::sin(t) * r), fc, 1.3f);
+                const ImVec2 bv(a.x + w * 0.82f, c.y);
+                dl->AddCircle(bv, r * 0.8f, fc, 12, 1.3f);
+                const float an = (float)kPi * 0.5f * clampv(tel_.throttle, 0.0f, 1.0f);
+                dl->AddLine(ImVec2(bv.x - std::cos(an) * r * 0.7f, bv.y - std::sin(an) * r * 0.7f), ImVec2(bv.x + std::cos(an) * r * 0.7f, bv.y + std::sin(an) * r * 0.7f), kText, 1.6f);
+                if (tel_.mechLeanOut > 0.05f) dl->AddCircle(c, std::min(w, h) * 0.62f, levelCol(kHealthWarn), 20, 1.5f);
+            } else {
+                // the inline pump: one plunger per cylinder, its stroke from the 3D cam
+                const int n = std::max(1, L.n);
+                const float lift = clampv(tel_.mechDeliveryMm3 / std::max(1.0f, tel_.mechCamMm3 > 1.0f ? tel_.mechCamMm3 * 1.6f : 80.0f), 0.0f, 1.0f);
+                for (int z = 0; z < n; ++z) {
+                    const float x = a.x + w * (0.15f + 0.7f * (z + 0.5f) / n);
+                    dl->AddLine(ImVec2(x, b.y - h * 0.18f), ImVec2(x, b.y - h * 0.18f - h * (0.2f + 0.45f * lift)), fc, 2.0f);
+                }
+            }
+            break;
+        }
         default: break;
         }
     }
@@ -922,6 +966,19 @@ void App::panelFlowMap() {
                 dl->AddLine(ImVec2(ic.x + em * 0.3f, y), ImVec2(ic.x + em * 0.3f, ic.y), fuelC, 1.3f);
             }
     }
+    // mechanical injection (E2): a line from the distributor / pump to each cylinder's port injector
+    if (L.mech) {
+        const ImU32 fuelC = rgba(0.85f, 0.70f, 0.30f, 0.85f);
+        const ImVec2 pump = P(Pt{L.hx1 + 0.045f, L.vRail});
+        const float flow = clampv(tel_.mechFuelGs / std::max(0.5f, tel_.mechFuelGs + 2.0f), 0.0f, 1.0f);
+        for (int z = 0; z < L.n; ++z) {
+            const ImVec2 ic = P(Pt{L.cylU[z], L.vHd0});
+            const float y = P(Pt{0, L.vRail}).y + (z - (L.n - 1) * 0.5f) * em * 0.3f;
+            const ImVec2 out(pump.x - em * 1.2f, pump.y + (z - (L.n - 1) * 0.5f) * em * 0.12f);
+            dl->AddLine(out, ImVec2(ic.x + em * 0.3f, y), fuelC, 1.2f + 1.2f * flow);
+            dl->AddLine(ImVec2(ic.x + em * 0.3f, y), ImVec2(ic.x + em * 0.3f, ic.y), fuelC, 1.2f + 1.2f * flow);
+        }
+    }
     // engine-out smoke at the tailpipe: black soot puffs with the smoke number (a diesel), drifting with the flow
     if (L.diesel && tel_.running) {
         const float fsn = clampv(tel_.smokeFsn, 0.0f, 6.0f);
@@ -959,6 +1016,12 @@ void App::panelFlowMap() {
             if (k.kind == CkPcv) { std::snprintf(vb, sizeof(vb), "%.2f g/s", tel_.pcvGs); val = vb; }
             if (k.kind == CkCanister) { std::snprintf(vb, sizeof(vb), "%.0f %%  purge %.0f %%", tel_.canisterPct, tel_.purgeDuty * 100); val = vb; }
             if (k.kind == CkWmi) { std::snprintf(vb, sizeof(vb), "%.1f L  %.0f cc/min", tel_.wmiLevelL, tel_.wmiCcMin); val = vb; }
+            if (k.kind == CkMechInj) {
+                if (mechIsCis(p.mechType)) std::snprintf(vb, sizeof(vb), "%.1f bar  plate %.0f %%", tel_.mechSystemBar, tel_.mechPlate * 100);
+                else if (p.mechType == (int)MechType::Hilborn) std::snprintf(vb, sizeof(vb), "%.0f psi", tel_.mechSystemBar * 14.504f);
+                else std::snprintf(vb, sizeof(vb), "%.1f mm3/str", tel_.mechDeliveryMm3);
+                val = vb;
+            }
             if (k.kind == CkReed) { std::snprintf(vb, sizeof(vb), "%.0f %% open", tel_.tsReed * 100); val = vb; }
             if (k.kind == CkCrankcase) { std::snprintf(vb, sizeof(vb), "%.0f kPa", tel_.tsCrankcaseKPa); val = vb; }
             if (k.kind == CkChamber) { std::snprintf(vb, sizeof(vb), "tuned %.0f rpm", p.tsPipeRpm); val = vb; }
@@ -1202,6 +1265,25 @@ void App::panelFlowMap() {
             ImGui::Text("Gas from the manifold %.0f C -> into the plenum %.0f C%s", f.tCollector - 273.15, tel_.egrGasC, L.egrCooler ? " (cooled)" : " (no cooler)");
             ImGui::Text("Engine-out NOx %.0f ppm, smoke FSN %.2f", tel_.noxPpm, tel_.smokeFsn);
             ImGui::TextDisabled("Opening: ECU > Engine Control > Diesel > EGR map");
+            break;
+        case CkMechInj:
+            ImGui::Text("%s", mechTypeName(p.mechType));
+            if (mechIsCis(p.mechType)) {
+                ImGui::Text("System %.2f bar   plate lift %.0f %%   fuel %.2f g/s", tel_.mechSystemBar, tel_.mechPlate * 100, tel_.mechFuelGs);
+                if (p.mechType == (int)MechType::KEJetronic) ImGui::Text("Actuator %.1f mA (x%.2f)", tel_.mechEhaMa, tel_.mechRichness);
+                else ImGui::Text("Control pressure %.2f bar (x%.2f)%s", tel_.mechControlBar, tel_.mechRichness,
+                                 p.mechType == (int)MechType::KLambda ? "" : "");
+                if (p.mechType == (int)MechType::KLambda) ImGui::Text("Frequency valve %.0f %%", tel_.mechFreqDuty * 100);
+                ImGui::Text("Cold start valve %s   aux air %.0f %%   vapour %.0f %%", tel_.mechColdStart ? "SPRAYING" : "shut", tel_.mechAuxAir * 100, tel_.mechVapour * 100);
+            } else if (p.mechType == (int)MechType::Hilborn) {
+                ImGui::Text("%.2f bar (%.0f psi)   pump %.1f l/h -> nozzles %.1f, bypass %.1f", tel_.mechSystemBar, tel_.mechSystemBar * 14.504f,
+                            tel_.mechPumpLh, tel_.mechNozzleLh, tel_.mechBypassLh);
+                ImGui::Text("Pump %.1f cc/rev   nozzles #%.0f   pill %.3f in   lean-out %.0f %%", tel_.mechPumpCc, tel_.mechNozzleNo, tel_.mechPillIn, tel_.mechLeanOut * 100);
+            } else {
+                ImGui::Text("%.1f mm3 per stroke (cam %.1f at %.0f rpm)   warm-up x%.2f", tel_.mechDeliveryMm3, tel_.mechCamMm3, tel_.mechGovRpm, tel_.mechRichness);
+                ImGui::Text("Cold start valve %s   aux air %.0f %%", tel_.mechColdStart ? "SPRAYING" : "shut", tel_.mechAuxAir * 100);
+            }
+            ImGui::TextDisabled("ECU > Engine Control > Mechanical injection");
             break;
         case CkInjPump:
             if (L.cr) ImGui::Text("Rail %.0f bar (target %.0f)   pump %.1f kW", tel_.railBar, tel_.railTargetBar, tel_.pumpKw);

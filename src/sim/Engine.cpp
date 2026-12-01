@@ -44,10 +44,12 @@ Engine::Engine(const EngineParams& p, double fs) : p_(p), fs_(fs) {
     breathSetup();
     knock.setup(p_, nPorts_, geom_.boreEq * 1e3, fs);
     aux.setup(p_);
+    mech.setup(p_, nPorts_, geom_.Vd);
     pvPos_ = twoStroke_ && p_.tsPowerValve ? 0.0 : 1.0;
     exhaust.build(p_, phase_, fs);
     boost.init(p_, fs);
     thermal.init(p_);
+    mech.reset(p_, thermal.coolantC);   // (a warm start: the warm-up regulator and the air device warm too)
     // EGT probe and header wall: at ambient on a cold start, still warm on a warm one
     egtWall_ = egtProbe_ = ambT_ + (p_.coldStart ? 0.0 : 250.0);
     egtPost_ = egtPostWall_ = egtProbe_;
@@ -249,6 +251,7 @@ void Engine::apply(const EngineParams& p) {
     fuelSetup(false);
     breath.apply(p_);
     breathSetup();
+    mech.setup(p_, nPorts_, geom_.Vd);
     if (knockSensorCount(p_) != knock.sensors() || old.Vd != geom_.Vd) knock.setup(p_, nPorts_, geom_.boreEq * 1e3, fs_);
 }
 
@@ -388,6 +391,24 @@ void Engine::ecuTick(double h, double pedal, double rpm) {
                   pm == 0 ? 1.0 : aux.pumpSpeed, pm != 2);
     }
     fuelStep(h, fuelKgs, rpm);
+    // mechanical injection (E2): the hardware meters the fuel - the ECU only drives a Lambda-K frequency valve or a KE
+    // actuator; the Kugelfischer cam is read at the governor's speed
+    if (p_.fuelSystem == FuelSystem::Mechanical) {
+        MechIn mi;
+        mi.rpm = rpm; mi.thr = intake.throttlePosition();
+        mi.ectC = thermal.coolantC; mi.ambientC = p_.ambientTemp_C; mi.iatC = thermal.iatC; mi.fuelTempC = fuelTempC_;
+        mi.baroPa = ambientPressurePa(p_); mi.mapPa = mapPa; mi.airKgs = intake.takeFreshAir();
+        mi.ignition = p_.ignition != 0 && !failure; mi.starter = p_.starter != 0;
+        mi.supply = prime_; mi.rhoF = fuel_.density * 1000.0; mi.flowScale = fuelDensityFlow();
+        mi.freqDuty = ecu.cmd.freqDuty; mi.ehaMa = ecu.cmd.ehaMa;
+        mi.camMm3 = tableLookup(ecu.cal().mechCam, mech.governorRpm(), mi.thr * 100.0);
+        mech.step(h, p_, mi);
+        std::vector<double> r(nPorts_);
+        for (int i = 0; i < nPorts_; ++i) r[i] = mech.portRate(i);
+        intake.setMechRates(r);
+        intake.setMechColdStart(mech.coldStartKgs());
+        intake.setMechAuxAir(mech.auxAir());
+    }
     // power valve: a servo lifts it with engine speed (Yamaha's YPVS: the CDI drives a servo motor) - linear from
     // tsPvRpmLow to tsPvRpmHigh, first-order with a 0.12 s time constant (chosen; Blair's 125: fully lifted by 9500)
     if (twoStroke_ && p_.tsPowerValve) {
@@ -1308,6 +1329,11 @@ void Engine::stepCylinder(int i, double dt, double phiPrev, double phi, double r
             injectPort(port, rpm, mode == kInjSequential ? 1.0 : 0.5);
         }
     }
+
+    // ---- Kugelfischer (E2): each pump element delivers once per cycle, starting at the injection angle
+    if (!diesel_ && i >= 0 && p_.fuelSystem == FuelSystem::Mechanical && p_.mechType == (int)MechType::Kugelfischer &&
+        crossed(phiPrev, phi, wrapPos(p_.injectionAngle, cycle_)) && rpm > 30.0)
+        intake.mechPulse(port, mech.strokeKg(port), kKugelPulseDeg / (6.0 * rpm));
 
     // ---- spark
     const double sparkAt = wrapPos(-(advance_ + ecu.cylSpark(port) - ecu.cmd.cylRetard[clampv(port, 0, kMaxCyl - 1)]) + 0.5 * imp * sprCyl_[0][i], cycle_);

@@ -1,6 +1,7 @@
 #include "sim/EngineParams.h"
 #include "sim/Fuel.h"
 #include "sim/Carburetor.h"
+#include "sim/MechInjection.h"
 #include "sim/Breathing.h"
 #include "core/MathUtil.h"
 #include <cstdio>
@@ -81,6 +82,7 @@ static EngineParams base() {
     p.idleScrew = 3.0f; p.accelPump = 1.0f; p.choke = 0;
     p.carbType = 0; p.floatLevel_mm = 10; p.airBleed = 1; p.powerValve_kPa = 22; p.powerEnrich = 0.15f; p.secondaryOpen = 0.6f;
     p.cvDepression_kPa = 1.5f; p.cvDamper_s = 0.15f; p.needle = 1; p.slideCutaway = 2.5f; p.carbHeat = 0;
+    p.mechType = 0; p.mechMixture = 1.0f; p.mechResidualLeak = 0; p.mechPumpCc = 0; p.mechNozzle = 0; p.mechPill_in = 0; p.mechLeanOutRpm = 0;
     p.fuelType = 2; p.flexSensor = 1;   // premium RON 95 (kFuelPremium95), flex fuel sensor fitted
     p.dieselInjRate = 40; p.dieselMaxFuel = 40; p.soiBase = 4; p.soiAdvance = 8; p.glowPlugs = 0;   // (diesel presets only)
     p.egrValveDia_mm = 0; p.vgt = 0; p.vgtMinArea = 0.3f;
@@ -342,6 +344,10 @@ static const char* kNames[] = {
     "I6 2.6 parallel twin turbo ITB (RB26DETT-style)",
     "V6 3.0 twin turbo, one per bank (VG30DETT-style)",
     "I4 1.6 twin Weber DCOE side-draft carbs (Lotus Twin Cam-style)",
+    "I4 1.8 K-Jetronic (Golf GTI Mk1-style)",
+    "I4 2.3 16v KE-Jetronic (190E 2.3-16-style)",
+    "I4 2.0 Kugelfischer injection (2002tii-style)",
+    "V8 5.7 Hilborn injection on methanol (sprint-style)",
 };
 
 int presetCount() { return (int)(sizeof(kNames) / sizeof(kNames[0])); }
@@ -635,6 +641,69 @@ EngineParams makePreset(int idx) {
         p.muffler = Muffler::Chambered; p.cat = 0; p.resonator = 0;
         p.sweepStartRpm = 1500; p.sweepEndRpm = 6900;
         break;
+    case 37: // VW Golf GTI Mk1 1.8 (EA827 "DX", 1983-84): 81.0 x 86.4 mm, 1781 cc, 10.0:1, SOHC eight valves, Bosch
+             // K-Jetronic; 82 kW (112 PS) at 5800 rpm. Valves 40 / 33 mm, rod 144 mm; cam, ports, runners chosen
+        p = makePreset(0);
+        p.vtec = 0; p.vtc = 0;
+        p.bore_mm = 81.0f; p.stroke_mm = 86.4f; p.rod_mm = 144; p.compression = 10.0f;
+        p.intakeValves = 1; p.exhaustValves = 1; p.intakeValveDia_mm = 40; p.exhaustValveDia_mm = 33;
+        p.intakeDuration = 256; p.exhaustDuration = 256; p.intakeLift_mm = 10.0f; p.exhaustLift_mm = 10.0f;
+        p.intakeCenterline = 108; p.exhaustCenterline = 110;
+        p.baseAdvance = 8; p.mechAdvance = 20; p.mechAdvanceRpm = 4000; p.vacuumAdvance = 10;
+        p.throttleBore_mm = 54; p.plenum_L = 2.4f; p.runnerLen_mm = 300; p.runnerDia_mm = 36; p.airFilter = 0.5f;
+        p.primaryDia_mm = 36; p.collectorDia_mm = 48; p.pipeDia_mm = 50; p.cat = 0; p.muffler = Muffler::Chambered;
+        p.afrCruise = 14.0f; p.afrWot = 12.8f; p.idleTargetRpm = 900; p.revLimit = 6500; p.limiter = Limiter::IgnitionCut;
+        applyMechType(p, (int)MechType::KJetronic);
+        p.idleScrew = 3.0f;
+        p.sweepStartRpm = 1500; p.sweepEndRpm = 6400;
+        break;
+    case 38: // Mercedes-Benz 190E 2.3-16 (M102.983, Cosworth head, 1984-88): 95.5 x 80.25 mm, 2299 cc, 10.5:1, DOHC
+             // 16 valves, Bosch KE-Jetronic with lambda control; 136 kW (185 PS) at 6200 rpm. Valves, cams, rod chosen
+        p = makePreset(0);
+        p.vtec = 0; p.vtc = 0;
+        p.bore_mm = 95.5f; p.stroke_mm = 80.25f; p.rod_mm = 145; p.compression = 10.5f;
+        p.intakeValveDia_mm = 37; p.exhaustValveDia_mm = 32;
+        p.intakeDuration = 262; p.exhaustDuration = 258; p.intakeLift_mm = 10.5f; p.exhaustLift_mm = 10.0f;
+        p.intakeCenterline = 108; p.exhaustCenterline = 110;
+        p.baseAdvance = 10; p.mechAdvance = 20; p.mechAdvanceRpm = 4500; p.vacuumAdvance = 10;
+        p.throttleBore_mm = 60; p.plenum_L = 3.0f; p.runnerLen_mm = 300; p.runnerDia_mm = 38; p.airFilter = 0.4f;
+        p.afrCruise = 14.7f; p.afrWot = 12.8f; p.idleTargetRpm = 800; p.revLimit = 7000; p.veLearning = 1;
+        applyMechType(p, (int)MechType::KEJetronic);
+        p.sweepStartRpm = 1500; p.sweepEndRpm = 6900;
+        break;
+    case 39: // BMW 2002tii (M10, 1971-75): 89 x 80 mm, 1990 cc, 9.5:1, SOHC eight valves, Kugelfischer PL 04 plunger pump;
+             // 96 kW (130 hp SAE) at 5800 rpm. Valves 46 / 38 mm; cam, ports, runners, rod chosen. The pump's cam is ground
+             // on the measured air (Calibration::mechCam)
+        p = makePreset(0);
+        p.vtec = 0; p.vtc = 0;
+        p.bore_mm = 89.0f; p.stroke_mm = 80.0f; p.rod_mm = 135; p.compression = 9.5f;
+        p.intakeValves = 1; p.exhaustValves = 1; p.intakeValveDia_mm = 46; p.exhaustValveDia_mm = 38;
+        p.intakeDuration = 264; p.exhaustDuration = 264; p.intakeLift_mm = 9.7f; p.exhaustLift_mm = 9.7f;
+        p.intakeCenterline = 108; p.exhaustCenterline = 110;
+        p.baseAdvance = 8; p.mechAdvance = 22; p.mechAdvanceRpm = 4000; p.vacuumAdvance = 8;
+        p.throttleBore_mm = 46; p.plenum_L = 2.0f; p.runnerLen_mm = 320; p.runnerDia_mm = 38; p.airFilter = 0.5f;
+        p.primaryDia_mm = 38; p.collectorDia_mm = 48; p.pipeDia_mm = 50; p.cat = 0; p.muffler = Muffler::Chambered;
+        p.afrCruise = 13.5f; p.afrWot = 12.6f; p.idleTargetRpm = 900; p.revLimit = 6400; p.limiter = Limiter::IgnitionCut;
+        applyMechType(p, (int)MechType::Kugelfischer);
+        p.injectionAngle = 360;   // each element starts its delivery at the overlap TDC (chosen)
+        p.idleScrew = 3.5f;       // (the idle air the cam's idle zone was ground for: the base map rig's idle opening)
+        p.sweepStartRpm = 1500; p.sweepEndRpm = 6300;
+        break;
+    case 40: // small-block V8 on Hilborn constant-flow injection and methanol (sprint-car style): the crossplane V8's 101.6 x
+             // 88.4 mm, 13:1 for alcohol, big cam, a stack per cylinder, a high-speed lean-out near the top. All chosen
+             // (a generic racing build, not one engine)
+        p = makePreset(4);
+        p.compression = 13.0f;
+        p.intakeDuration = 290; p.exhaustDuration = 300; p.intakeLift_mm = 13.5f; p.exhaustLift_mm = 13.0f;
+        p.intakeCenterline = 106; p.exhaustCenterline = 112;
+        p.baseAdvance = 16; p.mechAdvance = 18; p.mechAdvanceRpm = 3500;
+        applyMechType(p, (int)MechType::Hilborn);
+        p.throttleBore_mm = 55; p.runnerLen_mm = 250; p.runnerDia_mm = 52; p.airFilter = 0.05f;
+        p.fuelType = kFuelM100; p.afrWot = 11.5f; p.afrCruise = 13.5f;   // (gasoline AFR: lambda 0.78 at full load)
+        p.revLimit = 7800; p.mechLeanOutRpm = 6800; p.idleScrew = 5.0f; p.idleTargetRpm = 1300;
+        p.muffler = Muffler::StraightThrough; p.flywheel = 0.2f;
+        p.sweepStartRpm = 2500; p.sweepEndRpm = 7600;
+        break;
     case 19: // big single I6
         p = makePreset(2);
         applyInductionDefaults(p, Induction::Turbo);
@@ -891,6 +960,10 @@ EngineParams makePreset(int idx) {
             {34, CamLayout::DOHC, CamDrive::Belt, Cooling::Liquid},   // RB26DETT
             {35, CamLayout::DOHC, CamDrive::Belt, Cooling::Liquid},   // VG30DETT
             {36, CamLayout::DOHC, CamDrive::Chain, Cooling::Liquid},  // Lotus-Ford Twin Cam
+            {37, CamLayout::SOHC, CamDrive::Belt, Cooling::Liquid},   // EA827 1.8
+            {38, CamLayout::DOHC, CamDrive::Chain, Cooling::Liquid},  // M102 16v
+            {39, CamLayout::SOHC, CamDrive::Chain, Cooling::Liquid},  // BMW M10
+            {40, CamLayout::OHV, CamDrive::Chain, Cooling::Liquid},   // small-block V8
         };
         for (const Build& b : kBuild)
             if (b.preset == idx) { p.camLayout = b.cam; p.camDrive = b.drive; p.cooling = b.cool; }
@@ -945,6 +1018,7 @@ static const signed char kPresetGroup[] = {
     5, 5, 5,                        // 30-32: two-strokes
     2, 2, 2,                        // 33-35: twin turbos (2JZ, RB26, VG30)
     0,                              // 36: I4 twin side-draft carbs
+    0, 0, 0, 1,                     // 37-40: mechanical injection (K-Jetronic, KE-Jetronic, Kugelfischer, Hilborn V8)
 };
 static_assert(sizeof(kPresetGroup) == sizeof(kNames) / sizeof(kNames[0]), "every preset needs a group");
 int presetGroupCount() { return (int)(sizeof(kGroupNames) / sizeof(kGroupNames[0])); }
@@ -1017,7 +1091,7 @@ void recipeAutoName(const EngineRecipe& r, char* out, int outSize) {
     const char* asp = r.kind == BuildKind::TwoStroke ? "" : kAsp[clampv(r.aspiration, 0, 4)];
     const char* tail = "";
     switch (r.kind) {
-    case BuildKind::Petrol: tail = r.fuel == 1 ? " ITB" : r.fuel == 2 ? " carb" : ""; break;
+    case BuildKind::Petrol: tail = r.fuel == 1 ? " ITB" : r.fuel == 2 ? " carb" : r.fuel == 3 ? " K-Jet" : ""; break;
     case BuildKind::Diesel: tail = " diesel"; break;
     case BuildKind::TwoStroke: tail = r.fuel == 1 ? " two-stroke EFI" : " two-stroke"; break;
     case BuildKind::Rotary: {
@@ -1122,6 +1196,8 @@ static EngineParams buildPetrol(const EngineRecipe& r, int chr) {
     } else {                  // one throttle body (K20A 62 at 2.0 L, I6 72 at 3.0)
         p.throttleBore_mm = clampv((float)std::round(46.0 * std::sqrt(D)), 30.0f, 110.0f);
         p.plenum_L = clampv((float)(1.3 * D), 0.4f, 8.0f);
+        // (E2: K-Jetronic - the sensor plate ahead of the one throttle body; other mechanical types in Engine Setup)
+        if (r.fuel == 3) { applyMechType(p, (int)MechType::KJetronic); p.idleScrew = 3.0f; }
     }
     // exhaust: primaries ~1.27 x the exhaust valve (4 valves), ~1.13 (2 valves); one pipe per bank
     static const float kPrim[3] = {550, 700, 800};

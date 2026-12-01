@@ -434,6 +434,7 @@ void App::sectionEngineControl() {
         if (ImGui::BeginTabItem("Torque / gear")) { tabTorqueGear(); ImGui::EndTabItem(); }
         if (ImGui::BeginTabItem("Pit limiter")) { tabPitLimiter(); ImGui::EndTabItem(); }
         if (ImGui::BeginTabItem("Aux outputs", nullptr, tabJump("aux"))) { tabAux(); ImGui::EndTabItem(); }
+        if (p_.fuelSystem == FuelSystem::Mechanical && ImGui::BeginTabItem("Mechanical injection", nullptr, tabJump("mech"))) { tabMechInjection(); ImGui::EndTabItem(); }
         ImGui::EndTabBar();
     }
 }

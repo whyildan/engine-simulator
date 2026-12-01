@@ -72,6 +72,8 @@ private:
     void tabPurge();         // Fuel Tuning > EVAP purge (S7)
     void tabAux();           // Engine Control > Aux outputs (S4)
     void tabPitLimiter();    // Engine Control > Pit limiter (S4)
+    void panelMechFuel();    // Engine Setup > Fuel system: mechanical injection (E2)
+    void tabMechInjection(); // Engine Control > Mechanical injection (E2)
     void tabKnock();
     void tabBoostControl();
     // Phase 5: motorsport

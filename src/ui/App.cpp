@@ -169,11 +169,11 @@ void App::pullDyno() {
         if (isRotary(p_))
             std::snprintf(buf, sizeof(buf), "#%d %s | %d-rotor %.1fL CR%.1f | IO %.0f IC %.0f | %s%s", (int)runs_.size() + 1, p_.name,
                           p_.cylinders, ratedDisplacementL(p_), p_.compression, p_.rIntakeOpen, p_.rIntakeClose,
-                          p_.fuelSystem == FuelSystem::EFI ? "EFI " : "carb ", ms[(int)p_.muffler]);
+                          p_.fuelSystem == FuelSystem::EFI ? "EFI " : p_.fuelSystem == FuelSystem::Mechanical ? "mech. inj. " : "carb ", ms[(int)p_.muffler]);
         else
             std::snprintf(buf, sizeof(buf), "#%d %s | %.1fL CR%.1f | cam %.0f/%.0f | %s%s", (int)runs_.size() + 1, p_.name,
                           ratedDisplacementL(p_), p_.compression,
-                          p_.intakeDuration, p_.exhaustDuration, p_.fuelSystem == FuelSystem::EFI ? "EFI " : "carb ",
+                          p_.intakeDuration, p_.exhaustDuration, p_.fuelSystem == FuelSystem::EFI ? "EFI " : p_.fuelSystem == FuelSystem::Mechanical ? "mech. inj. " : "carb ",
                           ms[(int)p_.muffler]);
         if (isBoosted(p_)) {
             char b2[64];

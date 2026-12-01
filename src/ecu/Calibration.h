@@ -326,11 +326,14 @@ struct Calibration {
     int32_t pitLimiter;
     float pitSpeed, pitBand, pitArmMax, pitRetard, pitThrottle;
     int32_t pitCutMode;     // 0 spark cut, 1 fuel cut
+    // mechanical injection (E2): the Kugelfischer pump's 3D cam - plunger delivery mm^3 per stroke over the governor's
+    // rpm x throttle % (hardware: ground to match the engine; kept with the calibration so it can be edited as a table)
+    Table2D mechCam;
 };
 
 // table identities (UI / files)
 enum CalTableId : int { kCalVeMap, kCalVeTps, kCalLambda, kCalIgnition, kCalLtft, kCalBoostTarget, kCalVtc, kCalDieselFuel, kCalSoi, kCalEgr, kCalRail,
-                        kCalInjTiming, kCalPurge, kCalKnockThr, kCalKnockLearn, kCalWmi, kCalTableCount };
+                        kCalInjTiming, kCalPurge, kCalKnockThr, kCalKnockLearn, kCalWmi, kCalMechCam, kCalTableCount };
 enum CalCurveId : int { kCalCrankAfr, kCalWarmup, kCalAccel, kCalIatFuel, kCalIatSpark, kCalEctSpark, kCalDeadTime,
                         kCalIdleTarget, kCalDbwMap, kCalBoostGear, kCalTcSlip, kCalDwell, kCalTqGear, kCalGearRev,
                         kCalGearSpark, kCalFlexFuel, kCalFlexSpark, kCalFlexCold, kCalFlexKnock, kCalGlowPreheat,

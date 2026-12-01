@@ -116,6 +116,10 @@ enginesim.exe --preset 23 --section 11   # start with the bridge-port rotary, in
 |  |  | 34 | **I6 2.6 parallel twin turbo, ITB (RB26DETT-style)** |
 |  |  | 35 | **V6 3.0 twin turbo, one per bank (VG30DETT-style)** |
 |  |  | 36 | **I4 1.6 twin Weber DCOE side-draft carbs (Lotus Twin Cam-style)** |
+|  |  | 37 | **I4 1.8 K-Jetronic (Golf GTI Mk1-style)** |
+|  |  | 38 | **I4 2.3 16v KE-Jetronic (190E 2.3-16-style)** |
+|  |  | 39 | **I4 2.0 Kugelfischer injection (2002tii-style)** |
+|  |  | 40 | **V8 5.7 Hilborn injection on methanol (sprint-style)** |
 
 ## Building from source
 
@@ -201,6 +205,14 @@ warning lamps) and a 12-section navigation in the style of ECU software:
   A/C compressor (up to 14 N m, its condenser heating the radiator air) with idle-up, clutch delay and cuts;
   water / methanol injection (charge cooling, water vapour as diluent, methanol as fuel, spark and fuel curves, flow
   protection); intercooler water spray towards the wet-bulb temperature; a 5-stage shift light; a pit lane limiter.
+- **Mechanical injection**: Bosch K-Jetronic - a sensor plate in the air ahead of the throttle lifts the fuel
+  distributor's plunger (lift ~ air / sqrt(air density x control pressure)), continuous spray into the ports, a warm-up
+  regulator (cold control pressure = richer, heated to warm in ~2 min, full-load diaphragm), cold start valve on a
+  thermo-time switch, auxiliary air device, plate overshoot on a snap opening, residual pressure (a leaking accumulator
+  boils the fuel on a hot soak); K-Jetronic Lambda with its frequency valve; KE-Jetronic with the ECU's actuator current
+  (warm-up, acceleration, lambda control, deceleration cut). Hilborn constant flow: a pump at half crank speed through
+  nozzles, pill bypass, barrel valve and high-speed lean-out - the mixture follows the engine's VE. Kugelfischer: a
+  timed inline plunger pump with its 3D cam as an editable table, ground from the measured air.
 - **Crankcase ventilation and EVAP**: gas leaks past the rings (blow-by, more with worn or broken rings) into a
   crankcase at the oil temperature; a PCV valve meters it into the manifold (little at idle vacuum, most at light load,
   shut under boost - then it leaves through the breather), or a breather / road draft tube. Faults: PCV valve stuck
@@ -356,6 +368,7 @@ build/Release/fuel_model_test.exe    # fuel model: charge heating + the ECU's es
 build/Release/carb_test.exe          # carburettors: float head / air bleed / altitude, power valve, staging (progressive, vacuum, mechanical), CV, slide circuits, icing, percolation, slosh
 build/Release/knock_test.exe         # knock ringing at the bore's mode, background vs rpm, signal-to-noise and a wrong filter, cylinder path / gain, per-cylinder retard, learned background, silent sensor, knock learning
 build/Release/aux_test.exe           # fan on/off vs PWM, alternator at idle, A/C idle-up, fuel pump duty / closed loop, water / methanol knock and dry tank, intercooler spray, shift light, pit limiter
+build/Release/mech_injection_test.exe  # K-Jetronic mixture over load, warm-up regulator, altitude, plate overshoot, cold start valve, residual pressure / vapour; Lambda-K and KE closed loop, KE decel cut; Hilborn flow ~ rpm, pill, lean-out; Kugelfischer cam and wax element
 build/Release/evap_pcv_test.exe      # blow-by vs DieselNet's yardstick, ring wear, PCV / breather / boost, cracked PCV hose (MAF vs speed density), purge + vapour learning, refuelling vapour, fuel in the oil
 ```
 
@@ -472,6 +485,7 @@ python tools/analyze_wav.py brap.wav 0 8 900       # level + spectral peaks (eng
 - [x] Package E1 — carburettor types (fixed venturi, progressive, vacuum / mechanical secondaries, side-draft, CV, slide) and their circuits, icing, percolation
 - [x] Package S3 — standalone-style knock control: knock sensor signal (chamber modes, block noise), interface chip (band-pass, gain per cylinder, angle window), threshold table / learned background, knock learning, sensor diagnosis, knock scope
 - [x] Package S4 — auxiliary outputs: alternator load, ECU radiator fan (on / off, PWM), fuel pump speed (duty, closed loop), A/C with idle-up, water / methanol injection, intercooler spray, shift light, pit lane limiter
+- [x] Package E2 — mechanical injection: K-Jetronic, K-Jetronic Lambda, KE-Jetronic, Hilborn constant flow, Kugelfischer plunger pump
 - [x] Package S7 — blow-by past the rings, crankcase ventilation (PCV valve, breather, road draft tube) with faults, fuel in the oil, EVAP canister and ECU purge control with vapour learning
 
 ## Acknowledgements

@@ -134,6 +134,14 @@ struct Telemetry {
     int shiftStage = 0;
     bool shiftFlash = false, pitActive = false;
     float shiftRpm = 0;
+    // mechanical injection (E2): what the hardware does
+    bool mech = false;
+    int mechType = 0;
+    float mechSystemBar = 0, mechControlBar = 0, mechPlate = 0, mechRichness = 1, mechEhaMa = 0, mechFreqDuty = 0;
+    float mechNozzleLh = 0, mechBypassLh = 0, mechPumpLh = 0, mechLeanOut = 0, mechDeliveryMm3 = 0, mechFuelGs = 0;
+    float mechAuxAir = 0, mechVapour = 0, mechColdLeftS = 0, mechGovRpm = 0, mechCamMm3 = 0;
+    bool mechColdStart = false;
+    float mechPumpCc = 0, mechNozzleNo = 0, mechPillIn = 0, mechLeanOutBar = 0;   // Hilborn sizes in use
     int knockLearnSeq = -1;
     float ecuStft = 0, ecuLtft = 0;
     float knockRetard[kMaxCyl] = {};

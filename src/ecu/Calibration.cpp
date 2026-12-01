@@ -31,6 +31,7 @@ const TableInfo kTables[kCalTableCount] = {
     {"knock_thr", "Knock threshold",   "rpm", "cylinder", "level", 0, 20, 0.01f},
     {"knock_learned", "Learned knock retard", "rpm", "MAP kPa", "deg", 0, 20, 0.1f},
     {"wmi",      "Water / methanol duty", "rpm", "MAP kPa", "%",     0, 100, 1},
+    {"mech_cam", "Kugelfischer cam (delivery)", "rpm", "throttle %", "mm3/str", 0, 400, 0.1f},
 };
 const TableInfo kCurves[kCalCurveCount] = {
     {"crank_afr", "Cranking AFR",           "coolant C",  "", "AFR", 6, 16, 0.1f},
@@ -107,7 +108,7 @@ Table2D& calTable(Calibration& c, int id) {
     case kCalLtft: return c.ltft; case kCalBoostTarget: return c.boostTarget; case kCalVtc: return c.vtcMap;
     case kCalDieselFuel: return c.dieselFuel; case kCalSoi: return c.soi; case kCalEgr: return c.egrMap;
     case kCalRail: return c.railMap; case kCalInjTiming: return c.injTiming; case kCalPurge: return c.purgeMap;
-    case kCalKnockThr: return c.knockThr; case kCalKnockLearn: return c.knockLearned; case kCalWmi: return c.wmiMap;
+    case kCalKnockThr: return c.knockThr; case kCalKnockLearn: return c.knockLearned; case kCalWmi: return c.wmiMap; case kCalMechCam: return c.mechCam;
     default: return c.veMap;
     }
 }
@@ -195,7 +196,7 @@ void generateCalibration(EngineParams& p) {
             // and return-to-idle region needs its own cells, not an interpolation from cranking speed
             tb.x[i] = i < 5 ? (float)(500 + 250 * i)
                             : (float)(std::round((1500.0 + (top - 1500.0) * (i - 4) / (kTabMax - 5)) / 50.0) * 50.0);
-            tb.y[i] = (t == kCalVeTps || t == kCalDieselFuel) ? tpsAxis[i] : (float)std::round(20.0 + (mapTop - 20.0) * i / (kTabMax - 1));
+            tb.y[i] = (t == kCalVeTps || t == kCalDieselFuel || t == kCalMechCam) ? tpsAxis[i] : (float)std::round(20.0 + (mapTop - 20.0) * i / (kTabMax - 1));
             if (t == kCalSoi || t == kCalEgr || t == kCalRail) tb.y[i] = (float)std::round(std::max(10.0f, p.dieselMaxFuel) * 1.2 * i / (kTabMax - 1) * 2.0) / 2.0f;
         }
         // VTEC: breakpoints just either side of the cam crossover, so the step in breathing is a step in the map
@@ -464,6 +465,7 @@ void generateCalibration(EngineParams& p) {
             c.wmiMap.v[r][k] = (float)std::round(100.0 * on * share * smoothstep(1500.0, 2500.0, rpm));
         }
     c.wmiMap.locked = 0;
+    mechCamFromVe(p, c);
     setCurve(c.wmiSpark, {0, 25, 50, 75, 100}, [](double d, const EngineParams&) { return 0.04 * d; }, p);   // 4 deg at full flow
     setCurve(c.wmiFuel, {0, 25, 50, 75, 100}, [](double d, const EngineParams&) { return -0.05 * d; }, p);   // the methanol's fuel
     c.icSprayMode = 1; c.icSprayIat = 45; c.icSprayMinTps = 60; c.icSprayMaxTime = 10;
@@ -594,6 +596,41 @@ void generateCalibration(EngineParams& p) {
     // the liquid film keeps feeding the cylinders after the start)
     flexCurve(c.flexCold, {0, 0, 1, 3.5f, 10, 25, 48, 100});
     flexCurve(c.flexKnock, {1, 1, 1, 1, 1, 1, 1, 1});
+}
+
+// the cam: the air the alpha-N VE map says a cylinder traps at the throttle angle over the mixture the engine wants
+// there, as petrol volume per stroke - rich at full throttle, the cruise mixture at part throttle. The map's VE is
+// relative to the ECU's own charge temperature (S1: the IAT / ECT blend by air flow - near the coolant at idle): the
+// air per stroke is VE x baro x Vd / (R T_charge), with that estimate for a warm engine (88 C) in ambient air
+void mechCamFromVe(const EngineParams& p, Calibration& c) {
+    Table2D& m = c.mechCam;
+    if (m.locked) return;
+    const int n = std::max(1, (int)p.cylinders);
+    const double vdCyl = ratedDisplacementL(p) * 1e-3 / n;
+    const double iat = p.ambientTemp_C, ect = 88.0, baro = ambientPressurePa(p);
+    for (int r = 0; r < m.ny; ++r)
+        for (int k = 0; k < m.nx; ++k) {
+            const double rpm = m.x[k], tps = m.y[r];
+            const double ve = tableLookup(c.veTps, rpm, tps) * 0.01;
+            double air = ve * 1.184 * vdCyl;
+            for (int it = 0; it < 3; ++it) {
+                const double gs = air * n * rpm / (60.0 * revsPerFiring(p)) * 1e3;
+                const double tK = 273.15 + (c.chargeTempMode == kChargeEstimate
+                                                ? iat + clampv(curveLookup(c.chargeBias, gs), 0.0, 100.0) * 0.01 * (ect - iat)
+                                                : iat + c.chargeTempOffset);
+                air = ve * baro * vdCyl / (287.05 * tK);                                        // kg per stroke
+            }
+            // closed throttle: the idle opening passes about the same mass flow at any speed (choked), so the air per
+            // stroke falls as 1 / rpm above the idle speed - the cam's overrun zone (the measured map holds only
+            // the lowest firing value there, far too much for a coasting engine)
+            if (tps <= 2.0 && rpm > p.idleTargetRpm) {
+                const double ve0 = tableLookup(c.veTps, p.idleTargetRpm, tps) * 0.01;
+                const double a0 = ve0 * baro * vdCyl / (287.05 * (273.15 + (c.chargeTempMode == kChargeEstimate ? ect : iat + c.chargeTempOffset)));
+                air = std::min(air, a0 * p.idleTargetRpm / rpm);
+            }
+            const double afr = lerp((double)p.afrCruise, (double)p.afrWot, smoothstep(55.0, 90.0, tps));
+            m.v[r][k] = (float)(std::round(air / std::max(6.0, afr) / 745.0 * 1e9 * 10.0) / 10.0);   // petrol mm^3
+        }
 }
 
 } // namespace es

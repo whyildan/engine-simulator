@@ -1575,7 +1575,7 @@ pipe V8 belum ter-render").
 ### Rencana ECU standalone + jenis bahan bakar (disetujui 2026-11-29)
 Permintaan: "lebih banyak jenis sistem injeksi dan karburator" + "kaya ECU standalone (Link, Haltech), apa yang kurang?".
 Urutan: **S1 + S2** ✅ → **E1** ✅ (katalog + sirkuit karbu) → **S7** ✅ (EVAP purge + PCV) → **S3** ✅ (knock ala standalone) → **S4** ✅ (output
-tambahan: kipas, pompa bensin PWM, water/meth, intercooler spray, A/C, shift light, pit limiter) → E2 (injeksi mekanis:
+tambahan: kipas, pompa bensin PWM, water/meth, intercooler spray, A/C, shift light, pit limiter) → **E2** ✅ (injeksi mekanis:
 K/KE-Jetronic, Hilborn, Kugelfischer) → E3 (GDI + dual port/DI) → S5 (map switching, tabel bebas, GP output, virtual aux)
 → S6 (triggerscope, kode fault, delay lambda per bank). Tiap paket dites dan dilaporkan sebelum lanjut. Rencana lengkap
 dengan referensi per paket: rencana sesi 2026-11-29 (Zhao/Lai/Harrington 1999; Kasseris & Heywood SAE 2012-01-1275;
@@ -1837,6 +1837,125 @@ launch / flat shift / shift cut. Belum ada: beban listrik, A/C, water/meth, spra
   air WMI yang belum menguap tidak dimodelkan sebagai tetesan (hanya pembagian penguapan tetap); efek oktan metanol di luar
   pendinginan tidak dimodelkan; jumlah beban listrik dasar (250 W) tetap.
 - Tes: `aux_test`.
+
+### E2 – injeksi mekanis ✅ (2026-12-01)
+`FuelSystem::Mechanical` + `mechType`: K-Jetronic, K-Jetronic Lambda, KE-Jetronic, Hilborn, Kugelfischer
+(`src/sim/MechInjection.h/.cpp`). Bahan bakar diukur oleh perangkat keras; ECU hanya pengapian, kecuali Lambda-K
+(frequency valve) dan KE (arus EHA + katup udara idle).
+
+**Sumber**
+- Bosch, *K-Jetronic technical instruction*: plat sensor "suspended body", lift linear, 0.1 bar di celah, sistem ±5 bar,
+  control pressure ±0.5 bar dingin / ±3.7 bar panas, injektor buka ±3.5 bar, thermo-time switch (mati di atas +35 °C,
+  7.5 s di −20 °C), auxiliary air device, plat melewati posisinya saat gas dibuka mendadak.
+- Manual bengkel VW Golf Mk1: control pressure dingin menurut suhu (20 °C 1.0–1.7 bar), panas 3.4–3.8 bar, 1.3–2.5 menit
+  sampai panas dengan pemanas.
+- isham-research (Audi): diafragma beban penuh 3.45–3.75 → 2.75–3.05 bar. Uji tekanan K-Jet: tekanan sisa ≥ 2.6 bar
+  setelah 10 menit.
+- automotivetechinfo.com 1988 ("K-Lambda watchdog", "KE-Jetronic strategies"): duty 50 % pusat, batas ±15–90 %; EHA
+  ±−60..+120 mA, 7–10 mA panas open loop, 4–16 mA closed loop, 0 mA ±0.2 bar (limp kurus), arus negatif = decel cut;
+  k-jet.biz (uji bangku): −10 mbar per mA.
+- Katalog Hilborn: pompa ½ putaran crank, ukuran PG150, pill 0.020–0.250 in (lebih besar = lebih kurus), bypass
+  sekunder mati di ≥ 25°, lean-out "biasanya sekitar 6500 rpm"; Engine Labs: pompa 25–50 % di atas kebutuhan;
+  racecarbook: daftar nozzle (#4 0.016 in .. #20 0.035 in, d ≈ 0.0079·√N in); Kinsler "Orifice theory": tekanan ∝ aliran².
+- Spesifikasi BMW E12 520i: nozzle Kugelfischer PL 04 buka 30–38 kg/cm²; bimmerlife: elemen lilin −20..+80 °C.
+
+**Model**
+- **K / Lambda-K / KE:**
+  - Plat: lift ∝ udara / √(ρ_udara · gaya balik) — dari keseimbangan gaya prinsip suspended body; udara = udara segar
+    lewat throttle (dirata-rata per tick ECU).
+  - Dinamika plat: massa-pegas-peredam 12 Hz, ζ 0.7, restriktor peredam 25 ms (dipilih).
+  - Corong: +8 % idle, −3 % beban parsial, +4 % beban penuh (bentuk dari Bosch, angka dipilih).
+  - Bahan bakar ∝ lift × bentuk corong × sekrup CO × √(ρ_bahan bakar) (lewat celah, bensin per volume).
+  - Control pressure (K, Lambda-K): dingin 1.35 bar di 20 °C, +0.04 bar/K, minimum 0.5; pemanas τ 45 s; diafragma −0.7 bar
+    di vakum < 2–8 kPa; gaya balik plunger = Pc + 0.6 bar (dipilih).
+  - Sistem 5.0 bar (KE 5.4); pompa jalan saat mesin berputar atau 1 s setelah kunci ON; akumulator τ 2400 s (bocor:
+    30 s); injektor buka di 3.5 bar.
+  - Uap: titik didih 50 °C + 12 K per bar absolut (dipilih) → start panas kurus sampai pompa membilasnya.
+  - Cold start valve: 6 % bahan bakar rated (dipilih) ke plenum.
+  - Start panas: kaya ×1.5 saat cranking (seperti model karbu) dan +30 % yang meluruh 1.5 s setelah hidup (bahan bakar yang
+    tertinggal di port selama cranking; dipilih). Plat hanya mengukur udara lewat throttle, sedangkan setelah hidup silinder
+    juga mengosongkan plenum. Hanya saat mesin panas.
+  - Mesin panas yang baru mati: akumulator masih ±3 bar.
+  - Auxiliary air device (juga fast idle Kugelfischer): τ 100 s panas / 900 s dingin.
+  - Lambda-K: bahan bakar ×(1 + 0.5·(duty − 0.5)); ECU = STFT → duty 0.5 + STFT/50 (15–90 %).
+  - KE: Δp celah = 0.2 + 0.01·mA bar, aliran ∝ √Δp; ECU menghitung faktor (1/λ target × ½ warm-up × ⅓ akselerasi EFI ×
+    STFT × √(baro/101.3)) → mA; potong (rev limit, proteksi, decel) = −60 mA. (Kurva warm-up / akselerasi EFI penuh
+    membanjiri start dingin dan buka gas: plat sudah mengukur massa udara dan berayun sendiri.)
+- **Hilborn:**
+  - Tekanan pompa diselesaikan (biseksi) dari Σ Cd·A·√(2ρΔp) = aliran pompa, lewat:
+    - nozzle (di stack di atas butterfly: tekanan atmosfer, hanya boost yang melawan – Kinsler);
+    - barrel valve: 8 × luas nozzle × (1 − f)^1.5, f = bagian udara WOT yang dilewatkan throttle pada sudut itu (luas
+      butterfly terhadap orifice ekuivalen mesin di 40 % rpm rated, Δp 20 kPa) – bentuk dan ukuran dipilih;
+    - poppet bypass utama 0.14 bar + pill (dipilih: pegas 0.016 in lebih ringan dari 0.020 in Holley ±3 psi);
+    - bypass sekunder 0.7 bar di bawah ±25°;
+    - lean-out: tekanan set = tekanan di rpm lean-out WOT; area 0.6 × pill sampai +50 % tekanan (dipilih).
+  - Auto-size (nilai 0): pompa 1.35 × kebutuhan di 0.88 × rev limit (VE 0.95, dipilih); nozzle untuk ±3.45 bar (50 psi);
+    pill untuk AFR WOT. Lean-out bawaan mati.
+  - Primer: 5 % bahan bakar rated ke stack selama 1.5 s pertama cranking (kru menyemprot bahan bakar ke stack; dipilih).
+- **Kugelfischer:**
+  - Cam 3D = tabel `mech_cam` (mm³/langkah, rpm × throttle) di file kalibrasi.
+  - Digerinda dari peta VE alpha-N (`mechCamFromVe`): udara = VE × baro × Vd / (R × T_charge taksiran ECU untuk mesin
+    panas – VE peta relatif terhadap suhu itu), AFR cruise → WOT dengan smoothstep 55–90 % throttle. Throttle tertutup di
+    atas idle: udara per langkah ∝ 1/rpm (bukaan idle tercekik; peta hanya menyimpan nilai firing terendah di sana).
+  - Sekrup idle preset 2002tii 3.5: setara bukaan katup idle rig base map – zona idle cam digerinda untuk udara itu.
+  - Base map diukur untuk tipe ini (rig memakai EFI port, udaranya sama).
+  - Governor τ 0.1 s; elemen lilin +30 % di −20 °C → 0 di +80 °C (dipilih dalam rentangnya); aneroid × baro/101.3.
+  - Fast idle dingin: perangkat warm-up menahan throttle sedikit terbuka (udara idle × (1 + 1.2 × buka)) dan memutar cam:
+    delivery di zona throttle tertutup ikut × (1 + 1.2 × buka) (dipilih).
+  - Satu penyaluran per siklus mulai di `injectionAngle`, selama 60° crank (dipilih).
+
+**ECU**
+- Tipe tanpa kontrol bahan bakar: rev limit / proteksi lewat spark cut, seperti karbu.
+- KE: kontrol idle (katup + spark) seperti EFI.
+- Closed loop Lambda-K / KE berjalan walau auto-tune aktif (auto-tune hanya untuk peta VE EFI).
+
+**UI**
+- Engine Setup > Fuel system > "Mechanical injection" berisi tipe, sekrup CO, sekrup idle, kebocoran akumulator,
+  ukuran Hilborn (dengan tombol auto) dan "Grind the cam".
+- Engine Control > **Mechanical injection**: frequency valve, arus EHA, decel cut KE, dan tabel cam Kugelfischer.
+- Builder: Fuel > "Mechanical injection (K-Jetronic)".
+- Peta aliran: distributor / pompa Hilborn / pompa inline di kanan mesin, satu saluran per silinder.
+- Log: mech_system, mech_control, mech_plate, mech_eha, mech_fv_duty, mech_stroke.
+- **Preset baru:** I4 1.8 K-Jetronic (Golf GTI Mk1), I4 2.3 16v KE-Jetronic (190E 2.3-16), I4 2.0 Kugelfischer
+  (2002tii), V8 5.7 Hilborn bermetanol (sprint, semua angka dipilih).
+
+**Temuan:** base map preset I4 2.0 terlalu tinggi ±12 % di WOT 4000 rpm.
+- veTps 101.5 %, padahal udara yang terjebak setara 0.85.
+- Selama ini auto-tune EFI yang menutupinya: setelah 10 s VE turun ke 89 dan λ 0.87.
+- Cam Kugelfischer yang digerinda dari peta itu ikut kaya di sana (λ 0.72 vs EFI tanpa auto-tune 0.75).
+- Belum diperbaiki (di luar E2).
+
+**Batasan**
+- Tekanan kontrol tidak dipengaruhi ketinggian (hanya diafragma beban penuh).
+- Tanpa overrun cut pada K biasa.
+- Lean-out dan barrel valve memakai bentuk yang dipilih.
+- Lucas PI tidak dibuat.
+- Hilborn bermetanol tidak bisa idle dingin tanpa gas (tidak ada pengayaan / fast idle dingin – mesin balap dipanaskan dulu);
+  tes start dingin hanya untuk K, KE, Kugelfischer.
+- Engine view 3D menggambar throttle body biasa (distributor / pompa hanya di peta aliran).
+- Belum dicek di jendela app.
+- Plat sensor mengukur udara di throttle (bukan sebelum turbo).
+
+**Hasil (`mech_injection_test`)**
+- K-Jetronic (I4 2.0, panas, 3000 rpm): λ 0.93 / 0.97 / 1.00 di throttle 8 / 14 / 22 %, WOT 0.91 (diafragma).
+- Warm-up regulator (start 20 °C): 1.45 bar dan λ 0.69 dingin → 3.62 bar setelah 2.5 menit, λ 0.97 (mesin panas 0.98).
+- Ketinggian 2000 m: λ 0.85 vs 0.98 di permukaan laut.
+- Buka gas mendadak: plat puncak 0.52 vs stabil 0.29.
+- Cold start valve: 7.2 s di −20 °C, 3.1 s di +10 °C, tertutup di +40 °C.
+- Tekanan sisa setelah 10 menit: 3.89 bar; akumulator bocor 0 bar dan uap 100 %.
+- Lambda-K (sekrup CO ±10 %): λ 0.968 / 0.966 dengan duty 0.87 / 0.44.
+- KE: λ 0.96 di 12.5 mA (closed loop); throttle tertutup di 3500 rpm → −60 mA, bahan bakar 0.
+- Hilborn (I4 ITB, WOT): aliran nozzle ×1.89 untuk dua kali rpm; λ 0.85 di 6000; pill +0.010 in → λ 1.09; lean-out 6500
+  → λ 1.22 vs 1.09 tanpa di 7700. V8 bermetanol: idle λ ±0.8, 2500 rpm / 10 % 0.92, 4000 / 30 % 1.01, WOT 6000 0.78.
+- Kugelfischer: WOT 4000 λ 0.74 (EFI pada peta yang sama 0.75); 3000 parsial 1.05 (target cruise 1.00); dingin 0 °C 0.96.
+- Start (warm / 5 °C):
+  - K-Jetronic: 1.3 s / 1.0 s, idle 925 / 1366 rpm;
+  - KE-Jetronic: 1.0 s / 1.2 s, idle 843 / 997 rpm;
+  - Kugelfischer: 1.2 s / 0.7 s, idle 1105 / 1481 rpm;
+  - Hilborn bermetanol (panas saja): 2.2 s, idle 1616 rpm, blip 7835.
+- Semua kembali ke idle setelah blip.
+- Regresi penuh 29 test lolos.
+- Tes: `mech_injection_test`.
 
 ## 5. Keputusan (sudah disepakati)
 

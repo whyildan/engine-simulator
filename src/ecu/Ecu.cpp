@@ -483,7 +483,9 @@ void Ecu::fuelTrimStep(double dt, const SensorReadings& s, double rpm, bool runn
     const bool ltftOn = efi && cal_.ltftLearn;
     ltftNow = ltftOn ? tableLookup(cal_.ltft, rpm, mapUsed) : 0.0;
     // with auto-tune on, learning the VE map IS the closed loop (two integrators on one error would fight)
-    closedLoop = efi && cal_.closedLoop && !cal_.autoTune && targetAfr > 13.5 && s.value[kSnsECT] > cal_.clMinEct &&
+    // (a Lambda-K / KE-Jetronic: the lambda module trims the frequency valve / the actuator - E2)
+    const bool mechLam = p_.fuelSystem == FuelSystem::Mechanical && (p_.mechType == 1 || p_.mechType == 2);
+    closedLoop = (efi || mechLam) && cal_.closedLoop && (!cal_.autoTune || mechLam) && targetAfr > 13.5 && s.value[kSnsECT] > cal_.clMinEct &&
                  afterStart_ > cal_.clDelay && sinceTransient_ > 0.5 * cal_.clDelay && mapUsed < cal_.clMaxMap && running && fuelling_;
     // misfires: unburned fuel makes the lambda sensor read lean - fuel adaptation is held while they happen
     if (s.in.misfireCount != misfireSeen_) { if (misfireSeen_ >= 0) sinceMisfire_ = 0; misfireSeen_ = s.in.misfireCount; }
@@ -528,7 +530,7 @@ void Ecu::fuelTrimStep(double dt, const SensorReadings& s, double rpm, bool runn
         stft -= tableLookup(t, rpm, mapUsed) - before;   // hand over exactly what the table took (limits may stop it)
         if (time_ - ltftSeqT_ > 0.25) { ++ltftSeq; ltftSeqT_ = time_; }
     }
-    if (cal_.autoTune) stft = 0;
+    if (cal_.autoTune && !mechLam) stft = 0;   // (auto-tune learns the VE map - not with a mechanical system)
     trim = (1.0 + stft * 0.01) * (1.0 + ltftNow * 0.01);
 }
 
@@ -558,6 +560,11 @@ void Ecu::update(double dt, const SensorReadings& s, bool starter) {
     const bool efi = p_.fuelSystem == FuelSystem::EFI;
     const bool carb = p_.fuelSystem == FuelSystem::Carburetor;
     const bool diesel = isDiesel(p_);
+    // mechanical injection (E2): the ECU has no hand in the fuel - except a KE-Jetronic's actuator (all of its
+    // corrections and the fuel cuts) and the idle air valve it drives; a Lambda-K's lambda module only trims
+    const bool ke = p_.fuelSystem == FuelSystem::Mechanical && p_.mechType == 2;
+    const bool noFuelCtl = carb || (p_.fuelSystem == FuelSystem::Mechanical && !ke);
+    const bool ecuIdle = efi || ke;
     cmd.syncLost = s.fallback[kSnsCKP];
     // trigger decoder: no crank sync -> no spark / fuel; no cycle phase (cam not synced, no cam sensor or it failed)
     // -> injection twice per cycle (semi-sequential) unless batch fire is what the calibration asks for anyway
@@ -679,10 +686,10 @@ void Ecu::update(double dt, const SensorReadings& s, bool starter) {
     if (capWanted && rpm > cap) capLimiter_ = true;
     else if (!capWanted || rpm < cap - 150) capLimiter_ = false;
     cmd.limiter = limiterOn_ || capLimiter_;
-    const bool limFuel = limiterOn_ && (p_.limiter == Limiter::FuelCut || diesel) && !carb;   // (a diesel has no spark to cut)
+    const bool limFuel = limiterOn_ && (p_.limiter == Limiter::FuelCut || diesel) && !noFuelCtl;   // (a diesel has no spark to cut)
     const bool otherCut = capLimiter_ || overboostCut || boostCut;
-    cmd.fuelCut = !carb && (limFuel || otherCut || shutdown);
-    cmd.sparkCut = (limiterOn_ && !limFuel) || shutdown || (carb && otherCut);
+    cmd.fuelCut = !noFuelCtl && (limFuel || otherCut || shutdown);
+    cmd.sparkCut = (limiterOn_ && !limFuel) || shutdown || (noFuelCtl && otherCut);
     // soft limiter: retard and a growing share of cut sparks over the last band before the hard limit
     const double band = cal_.softLimitBand;
     const double soft = band > 1.0 ? clampv((rpm - (revLim - band)) / band, 0.0, 1.0) : 0.0;
@@ -700,7 +707,7 @@ void Ecu::update(double dt, const SensorReadings& s, bool starter) {
                curveLookup(cal_.ectSpark, s.value[kSnsECT]);
     const double idleTarget = curveLookup(cal_.idleTarget, s.value[kSnsECT]) + acIdleUpNow_;   // fast idle when cold (+ A/C idle-up, S4)
     idleTargetNow = idleTarget;
-    if (efi && pedal < 0.02 && rpm > 400 && rpm < idleTarget + 500)      // idle spark control
+    if (ecuIdle && pedal < 0.02 && rpm > 400 && rpm < idleTarget + 500)      // idle spark control
         adv += clampv((idleTarget - rpmIdle_) * cal_.idleSparkGain, (double)cal_.idleSparkMin, (double)cal_.idleSparkMax);
     adv -= soft * cal_.softLimitRetard;
     if (actRetard_ || limp) adv -= cal_.protRetard;
@@ -743,11 +750,11 @@ void Ecu::update(double dt, const SensorReadings& s, bool starter) {
     }
 
     // ---- idle air control (EFI)
-    if (efi && (holdIac || s.fallback[kSnsMAP])) {
+    if (ecuIdle && (holdIac || s.fallback[kSnsMAP])) {
         // calibration run / MAP failure limp mode: the idle valve sits at its nominal opening so the
         // throttle-angle (alpha-N) map describes the total air path
         cmd.iac = kIacNominal;
-    } else if (efi) {
+    } else if (ecuIdle) {
         // drive load: an automatic in gear loads the idle through its converter, against the transbrake like a
         // converter at stall - the ECU opens the idle valve ahead of the dip (neutral / drive switch)
         double ffTarget = 0;
@@ -886,6 +893,7 @@ void Ecu::update(double dt, const SensorReadings& s, bool starter) {
     //      per load cell)
     purgeStep(dt, s, rpm);
     fuelTrimStep(dt, s, rpm, running);
+    mechFuelStep(dt, s, rpm, tpsPct, running);
 
     // ---- asynchronous tip-in fuel: a port that was fuelled for a lower load and has not inducted yet
     //      gets the missing fuel at once (otherwise its cylinder fires lean on the first cycle)
@@ -1112,6 +1120,57 @@ double Ecu::injectionPulse(int port, const SensorReadings& s, double share) {
     pw = std::min(pw, cyc);
     lastPw_[port] = pw;
     return pw;
+}
+
+// ---- mechanical injection (E2). Lambda-K: the lambda module drives the frequency valve - 50 % in open loop (cold,
+//      full load), the short-term trim moves it in closed loop, within its 15..90 % (ATI "K-Lambda watchdog").
+//      KE-Jetronic: the ECU wants a fuel factor over the plate's base mixture (lambda 1 at the base current) - the
+//      target mixture (cranking / after-start / map, power enrichment), warm-up, acceleration, the closed-loop trim and an
+//      altitude correction (the plate richens in thin air as 1/sqrt(rho)) - and turns it into the actuator current: the
+//      slits' pressure drop 0.2 bar + 10 mbar/mA, the flow with its square root. A fuel cut (rev limit, protection,
+//      deceleration) drives the current negative: the distributor's diaphragms close (ATI "KE-Jetronic strategies").
+void Ecu::mechFuelStep(double dt, const SensorReadings& s, double rpm, double tpsPct, bool running) {
+    (void)dt;
+    const bool mech = p_.fuelSystem == FuelSystem::Mechanical;
+    const int t = mech ? (int)p_.mechType : -1;
+    if (t != 1 && t != 2) { cmd.freqDuty = 0.5; cmd.ehaMa = t == 0 || t >= 3 ? 0.0 : 8.0; return; }
+    const bool cranking = rpm < 400;
+    double lamT = tableLookup(cal_.lambda, rpm, mapUsed);
+    lamT = std::min(lamT, lerp(lamT, (double)cal_.powerLambda, smoothstep(cal_.powerTpsLo, std::max(cal_.powerTpsLo + 1.0f, cal_.powerTpsHi), tpsPct)));
+    double afrG = cranking ? curveLookup(cal_.crankAfr, s.value[kSnsECT]) : lamT * 14.7;
+    if (!cranking) afrG = std::min(afrG, lerp((double)cal_.afterStartAfr, afrG, smoothstep(0.0, std::max(0.1, (double)cal_.afterStartTime), afterStart_)));
+    if (t == 1) {
+        // Lambda-K: the hardware decides the mixture; the module only knows "rich / lean" around lambda 1
+        targetLambda = cranking ? 1.0 : std::min(1.0, lamT);
+        targetAfr = targetLambda * stoichEcu;
+        fuelling_ = rpm > 50;
+        cmd.freqDuty = closedLoop ? clampv(0.5 + stft / 50.0, 0.15, 0.90) : 0.5;
+        cmd.ehaMa = 0;
+        return;
+    }
+    targetLambda = afrG / 14.7;
+    targetAfr = targetLambda * stoichEcu;
+    // deceleration cut: closed throttle above the resume speed (as the EFI one, without its port-wall bookkeeping)
+    const double resume = std::max(1600.0, idleTargetNow + cal_.dfcoResumeAbove) + cal_.dfcoAnticipate * std::max(0.0, -rpmRate_);
+    if (tpsPct > 2.0) keDfcoArmed_ = true;
+    const bool dfco = tpsPct < 1.0 && rpm > resume && keDfcoArmed_ && closedFor_ >= cal_.dfcoDelay;
+    if (keCut_ && !dfco && dfcoWas_) keDfcoArmed_ = false;   // one cut per deceleration
+    dfcoWas_ = dfco;
+    const bool cut = cmd.fuelCut || dfco || cmd.syncLost;
+    keCut_ = cut;
+    double f = 1.0 / std::max(0.5, targetLambda);
+    // (acceleration: the plate's own swing already enriches a snap opening - the ECU adds a third of its EFI amount;
+    //  warm-up: half the EFI curve - the plate meters the cold, dense air by mass, the after-start target does the rest -
+    //  both chosen: the full EFI amounts flooded a cold start)
+    if (!cranking) f *= (1.0 + 0.5 * curveLookup(cal_.warmup, s.value[kSnsECT]) * 0.01) * (1.0 + 0.33 * aeNow_);
+    if (closedLoop) f *= 1.0 + stft * 0.01;
+    f *= std::sqrt(clampv(baro() / 101.325, 0.4, 1.2));
+    const double dp0 = 0.2 + 0.01 * 8.0;
+    const double ma = (f * f * dp0 - 0.2) / 0.01;
+    cmd.ehaMa = cut ? -60.0 : clampv(ma, -60.0, 120.0);
+    cmd.freqDuty = 0.5;
+    fuelling_ = !cut && (running || cranking);
+    (void)running;
 }
 
 } // namespace es

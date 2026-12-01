@@ -2,6 +2,7 @@
 #include "ui/App.h"
 #include "ui/Widgets.h"
 #include "ui/FileDialog.h"
+#include "sim/MechInjection.h"
 #include "imgui.h"
 #include <cstdio>
 #include <algorithm>
@@ -90,6 +91,7 @@ static std::string presetBrief(const EngineParams& q) {
         s += q.scType == Supercharger::Centrifugal ? "  centrifugal" : q.scType == Supercharger::TwinScrew ? "  twin-screw" : "  Roots";
     if (isDiesel(q)) s += "  diesel";
     else if (isTwoStroke(q)) s += q.fuelSystem == FuelSystem::EFI ? "  two-stroke EFI" : "  two-stroke";
+    else if (q.fuelSystem == FuelSystem::Mechanical) { s += "  "; s += mechTypeShort(q.mechType); }
     else s += q.fuelSystem == FuelSystem::Carburetor ? "  carb" : q.itb ? "  ITB" : "  EFI";
     return s;
 }
@@ -267,7 +269,7 @@ void App::newEngineUi() {
         int drv = (int)r.drive;
         if (ImGui::Combo("Cam drive", &drv, "Toothed belt\0Chain\0Gears\0")) r.drive = (CamDrive)drv;
     }
-    if (r.kind == BuildKind::Petrol) ImGui::Combo("Fuel", &r.fuel, "Port injection (EFI)\0Individual throttle bodies (ITB)\0Carburettor\0");
+    if (r.kind == BuildKind::Petrol) ImGui::Combo("Fuel", &r.fuel, "Port injection (EFI)\0Individual throttle bodies (ITB)\0Carburettor\0Mechanical injection (K-Jetronic)\0");
     else if (r.kind == BuildKind::TwoStroke) {
         static const char* kFuel2[] = {"Carburettor (premix)", "Injection (oil pump)"};
         recipeLimit(r);
@@ -343,6 +345,7 @@ void App::newEngineUi() {
     if (isDiesel(q)) ImGui::Text("Diesel %s, up to %.0f mg per stroke   %s", q.dieselInjSystem ? "common rail" : "injection pump", q.dieselMaxFuel,
                                  q.induction == Induction::Turbo ? (q.vgt ? "VGT turbo, EGR" : "turbo") : "naturally aspirated");
     else if (q.fuelSystem == FuelSystem::Carburetor) ImGui::Text("Carburettor %d x %.0f mm venturi", (int)q.carbBarrels, q.venturi_mm);
+    else if (q.fuelSystem == FuelSystem::Mechanical) ImGui::Text("%s   %s %.0f mm", mechTypeName(q.mechType), q.itb ? "throttle bodies" : "throttle", q.throttleBore_mm);
     else ImGui::Text("%s %.0f mm   injectors %.0f cc/min", q.itb ? "Throttle bodies" : "Throttle", q.throttleBore_mm, q.injector_ccmin);
     if (isBoosted(q) && !isDiesel(q))
         ImGui::Text("%s   intercooled, %.1f L charge piping", q.induction == Induction::Turbo ? "Turbo" : q.scType == Supercharger::Centrifugal ? "Centrifugal supercharger" :

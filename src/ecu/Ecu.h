@@ -57,6 +57,9 @@ struct ActuatorCommands {
     bool acClutch = false;        // A/C compressor clutch
     double wmiDuty = 0;           // water / methanol pump / solenoid 0..1
     bool icSpray = false;         // intercooler spray pump
+    // mechanical injection (E2): a K-Jetronic Lambda's frequency valve duty, a KE-Jetronic's actuator current
+    double freqDuty = 0.5;
+    double ehaMa = 8.0;
 };
 
 class Ecu {
@@ -157,6 +160,7 @@ private:
     void motorsportStep(double dt, const SensorReadings& s, double rpm, double tpsPct, bool running);
     void purgeStep(double dt, const SensorReadings& s, double rpm);
     void auxStep(double dt, const SensorReadings& s, double rpm, double tpsPct, bool running);
+    void mechFuelStep(double dt, const SensorReadings& s, double rpm, double tpsPct, bool running);
     double acCutT_ = 0, acReqT_ = 0, acIdleUpNow_ = 0, auxFf_ = 0, fanRunT_ = 0, lastFan_ = 0, keyOnT_ = 0, pumpI_ = 0, sprayT_ = 0;
     bool fanLatch_ = false, sprayLock_ = false, pitLatched_ = false;
     double purgeClT_ = 0;         // s in closed loop (purge waits for purgeDelay)
@@ -187,6 +191,7 @@ private:
     double closedFor_ = 0;       // s the throttle has been closed (decel fuel cut entry delay)
     double portDry_ = 0;         // 0..1: how dry the port walls are after decel fuel cut (drives the exit enrichment)
     bool fuelling_ = false;
+    bool keCut_ = false, keDfcoArmed_ = true, dfcoWas_ = false;   // KE-Jetronic (E2)
     // Phase 3 state
     double sinceTransient_ = 0, capOn_ = 0;
     int misfireSeen_ = -1;

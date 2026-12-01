@@ -15,7 +15,8 @@ namespace es {
 constexpr int kMaxCyl = 16;
 
 enum class Layout : int32_t { Inline = 0, V = 1, Boxer = 2 };
-enum class FuelSystem : int32_t { EFI = 0, Carburetor = 1, DieselDI = 2 };   // DieselDI: compression ignition, direct injection (Package 4)
+enum class FuelSystem : int32_t { EFI = 0, Carburetor = 1, DieselDI = 2, Mechanical = 3 };   // DieselDI: compression ignition, direct injection (Package 4);
+                                                                                         // Mechanical: K / KE-Jetronic, Hilborn, Kugelfischer (E2, sim/MechInjection.h)
 enum class Injection : int32_t { Port = 0, ThrottleBody = 1 };
 // OpenStacks: every primary open to the air on its own (zoomies / race stacks) - no collector, no silencer
 // TwinScroll (turbo): the cylinders in two groups by firing order - each pulse into its own scroll of the turbine
@@ -119,6 +120,16 @@ struct EngineParams {
     float needle;             // CV / slide: needle (clip position): mid-range mixture, x
     float slideCutaway;       // slide: cutaway (Mikuni number, mm of the slide's intake side): more = leaner 1/8-1/4
     int32_t carbHeat;         // hot-air intake / carburettor heat on
+    // mechanical injection (package E2, fuelSystem Mechanical - sim/MechInjection.h)
+    int32_t mechType;         // MechType: K-Jetronic, K-Jetronic Lambda, KE-Jetronic, Hilborn, Kugelfischer
+    float mechMixture;        // mixture screw (K / KE: the CO screw on the plate lever; Kugelfischer: the full-load
+                              // stop / rack adjust): 1 = nominal
+    int32_t mechResidualLeak; // fault (K / KE): the accumulator / pump check valve leaks - no residual pressure after
+                              // shut-off: the fuel in the lines boils on a hot soak (hard hot start)
+    float mechPumpCc;         // Hilborn: pump displacement, cc per pump revolution (the pump turns at half crank speed; 0 = sized for the engine)
+    float mechNozzle;         // Hilborn: nozzle size (Hilborn number, 0 = sized for the engine)
+    float mechPill_in;        // Hilborn: main bypass pill (in; 0 = jetted for the engine)
+    float mechLeanOutRpm;     // Hilborn: high-speed lean-out valve starts to open at this rpm (0 = none fitted)
     // fuel (Package 1): what the tank is filled with, and the ethanol (flex fuel) sensor in the fuel line
     int32_t fuelType;         // FuelType (sim/Fuel.h)
     int32_t flexSensor;       // flex fuel sensor fitted: the ECU reads the alcohol content of the fuel
@@ -361,6 +372,9 @@ struct EngineParams {
 // fill p.cal with a base calibration derived from the engine (generic VE guess, lambda / ignition
 // from the AFR and distributor-curve settings, enrichment curves, injector data)
 void generateCalibration(EngineParams& p);
+// Kugelfischer (E2): grind the 3D cam from the alpha-N VE map (the factory matched it on the dyno) - full load at the
+// engine's WOT mixture, part load at its cruise mixture (unless the cam table is locked)
+void mechCamFromVe(const EngineParams& p, Calibration& c);
 
 // imperfection actually used by the physics (the raw sound style is the original, perfectly even engine)
 inline double effImperfection(const EngineParams& p) {

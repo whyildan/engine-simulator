@@ -39,6 +39,7 @@ void IntakeSystem::build(const EngineParams& p, double fs, double displacement) 
     inletFilm_.assign(nIn, 0); portFilm_.assign(n, 0);
     backM_.assign(nIn, 0); backMf_.assign(nIn, 0); backMb_.assign(nIn, 0);
     inletFlow_.assign(nIn, 0); pending_.assign(n, 0);
+    mechRate_.assign(n, 0); mechPend_.assign(n, 0); mechPulseRate_.assign(n, 0); mechCold_ = mechAux_ = freshAcc_ = freshT_ = 0;
     inletT_ = ambT_;
     wallT_ = ambT_ + 15.0; portCool_ = 0; airAvg_ = 0; heatShare_ = 0;
     injSpread_.resize(n);
@@ -120,6 +121,7 @@ void IntakeSystem::stepAir(double dt, double pedal, double rpm, bool fuelEnabled
     double plateFrac = 1.0 - std::cos(alpha);
 
     const bool carb = p_.fuelSystem == FuelSystem::Carburetor;
+    const bool mech = p_.fuelSystem == FuelSystem::Mechanical;
     // carburettor (E1): its barrels' open area (staged secondaries, a slide's shape), ice on the plate, carb heat
     // (hot air from a stove on the exhaust manifold, ~40 K warmer - chosen)
     if (carb) plateFrac = carb_.openFraction(p_, throttlePos_, dt) * (1.0 - carb_.iceBlock());
@@ -130,7 +132,10 @@ void IntakeSystem::stepAir(double dt, double pedal, double rpm, bool fuelEnabled
     const double dispL = vdCyl_ * n * 1000.0 * (2.0 / revsPerEvent_);  // 4-stroke equivalent
     // idle air: carb = fixed idle speed screw, EFI = idle air control valve (scaled to engine size)
     // carb: idle speed screw, opened further by the fast-idle cam while the automatic choke is on
-    double aIdle = carb ? p_.idleScrew * 2.6e-6 * dispL * (1.0 + 1.2 * cold_) : iac_ * 2.0e-5 * dispL + 0.0025 * aTotal;
+    // mechanical injection (E2): an idle screw too, the auxiliary air device (bimetal) opening it further while cold;
+    // a KE-Jetronic's ECU drives an idle air valve like an EFI one
+    const bool screwIdle = carb || (mech && p_.mechType != 2);
+    double aIdle = screwIdle ? p_.idleScrew * 2.6e-6 * dispL * (1.0 + 1.2 * (carb ? cold_ : mechAux_)) : iac_ * 2.0e-5 * dispL + 0.0025 * aTotal;
     double aThr = 0.82 * (plateFrac * aTotal + aIdle + 1e-7);
     double aFilter = 0.014 * (1.08 - clampv((double)p_.airFilter, 0.0, 1.0)) * std::max(1.0, aTotal / 3e-3);
     // with boost the air filter sits in front of the compressor, not the throttle
@@ -223,6 +228,7 @@ void IntakeSystem::stepAir(double dt, double pedal, double rpm, bool fuelEnabled
         }
         inletFlow_[k] = flow;
         totalAir += flow;
+        freshAcc_ += std::max(0.0, fresh) * dt;
 
         if (carb) {
             // the whole flow through the venturi makes the signal; the standoff puff drawn back in already carries
@@ -254,10 +260,26 @@ void IntakeSystem::stepAir(double dt, double pedal, double rpm, bool fuelEnabled
         inletFilm_[k] -= ev; g.mf += ev; g.m += ev;
     }
 
+    freshT_ += dt;
+    // mechanical injection (E2): the continuous spray into each port, a timed plunger delivery, the cold start valve
+    // into the plenum (on cold walls most of it lands as film)
+    if (mech) {
+        for (int i = 0; i < n; ++i) {
+            double q = (i < (int)mechRate_.size() ? mechRate_[i] : 0.0) * dt;
+            if (mechPend_[i] > 0) { const double d = std::min(mechPend_[i], mechPulseRate_[i] * dt); mechPend_[i] -= d; q += d; }
+            if (q <= 0) continue;
+            addFuel(ports_[i], portFilm_[i], q, 0.20 + 0.12 * cold_);
+            totalFuel += q;
+        }
+        if (mechCold_ > 0) {
+            for (int k = 0; k < nIn; ++k) addFuel(inlets_[k], inletFilm_[k], mechCold_ * dt / nIn, 0.4 + 0.2 * cold_);
+            totalFuel += mechCold_ * dt;
+        }
+    }
     // EFI spray
     if (!carb) {
         const double rate = sprayRate_;   // actual injector flow (rail pressure)
-        for (int i = 0; i < n; ++i) {
+        for (int i = 0; i < n && !mech; ++i) {
             if (pending_[i] <= 0) continue;
             double q = std::min(pending_[i], rate * dt);
             pending_[i] -= q;
